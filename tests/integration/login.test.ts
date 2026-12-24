@@ -113,6 +113,52 @@ describe("login", () => {
     expect((await attempt("exp@x.test")).ok).toBe(true);
   });
 
+  it("after lock expiry a wrong password counts from 1, not re-locked; correct password then succeeds", async () => {
+    const uid = await mkUser("renew@x.test");
+    const t0 = new Date("2031-01-01T00:00:00Z");
+    const clock = { now: () => t0 };
+    for (let i = 0; i < 10; i++) await attempt("renew@x.test", "bad bad bad bad", clock);
+    const row = async () => (await t.migratorDb.select().from(users).where(eq(users.id, uid)))[0]!;
+    const lockedUntil = (await row()).lockedUntil!;
+    expect(lockedUntil.getTime()).toBe(t0.getTime() + 15 * 60_000);
+    // wrong password while locked does not extend the lock or count
+    await attempt("renew@x.test", "bad bad bad bad", { now: () => new Date(t0.getTime() + 60_000) });
+    expect((await row()).lockedUntil!.getTime()).toBe(lockedUntil.getTime());
+    const later = { now: () => new Date(t0.getTime() + 15 * 60_000 + 1000) };
+    expect(await attempt("renew@x.test", "bad bad bad bad", later)).toEqual({ ok: false });
+    expect((await row()).failedLogins).toBe(1);
+    expect((await row()).lockedUntil).toBeNull();
+    expect((await attempt("renew@x.test", PW, later)).ok).toBe(true);
+    expect((await row()).failedLogins).toBe(0);
+  });
+
+  it("correct password on unverified/disabled accounts leaves counters untouched", async () => {
+    const a = await mkUser("cu@x.test", { emailVerifiedAt: null, failedLogins: 3 });
+    const b = await mkUser("cd@x.test", { status: "disabled", failedLogins: 4 });
+    await attempt("cu@x.test");
+    await attempt("cd@x.test");
+    const f = async (id: string) =>
+      (await t.migratorDb.select().from(users).where(eq(users.id, id)))[0]!.failedLogins;
+    expect(await f(a)).toBe(3);
+    expect(await f(b)).toBe(4);
+  });
+
+  it("a 10k-char password and an oversize email return the generic failure without throwing", async () => {
+    await mkUser("big@x.test");
+    expect(await attempt("big@x.test", "x".repeat(10_000))).toEqual({ ok: false });
+    expect(await attempt("a".repeat(400) + "@x.test")).toEqual({ ok: false });
+  });
+
+  it("disabling a user invalidates their existing session", async () => {
+    const uid = await mkUser("live@x.test");
+    const r = await attempt("live@x.test");
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(await resolveSession(t.appDb, r.token)).not.toBeNull();
+    await t.migratorDb.update(users).set({ status: "disabled" }).where(eq(users.id, uid));
+    expect(await resolveSession(t.appDb, r.token)).toBeNull();
+  });
+
   it("IP throttle raises RateLimitedError", async () => {
     await mkUser("ipt@x.test");
     const same = "9.9.9.9";

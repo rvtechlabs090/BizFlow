@@ -75,8 +75,22 @@ export async function createTestDatabase(
     max: 1,
   });
   const handles: Db[] = [];
+  // pool.end() resolves when the socket closes, but the server backend may still be exiting
+  // (SQLSTATE 55006 object in use). FORCE would try to terminate bizos_app backends, which the
+  // migrator may not do (42501), so drop plainly and retry with a bounded backoff.
   const dropDatabase = async () => {
-    await admin.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+    let last: unknown;
+    for (let i = 0; i < 20; i++) {
+      try {
+        await admin.query(`DROP DATABASE IF EXISTS "${name}"`);
+        return;
+      } catch (err) {
+        last = err;
+        if (pgCode(err) !== "55006" && pgCode(err) !== "42501") throw err;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    }
+    throw last;
   };
 
   try {

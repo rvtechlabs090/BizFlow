@@ -53,7 +53,10 @@ export async function setSessionActiveTenant(db: Db, id: string, tenantId: strin
 }
 
 export async function findSessionUserId(db: Db, id: string): Promise<string | null> {
-  const [r] = await db.select({ userId: sessions.userId }).from(sessions).where(eq(sessions.id, id));
+  const [r] = await db
+    .select({ userId: sessions.userId })
+    .from(sessions)
+    .where(and(eq(sessions.id, id), isNull(sessions.revokedAt), eq(sessions.kind, "tenant")));
   return r?.userId ?? null;
 }
 
@@ -91,7 +94,16 @@ export async function findUserByEmail(db: Db, email: string) {
   return u ?? null;
 }
 
-/** Atomically counts a failure; locks the account for `lockSec` once `threshold` is reached. */
+/**
+ * Atomically counts a failure; locks the account for `lockSec` once `threshold` is reached.
+ * If a previous lock has expired, counting restarts from 1 and the stale lock is cleared.
+ * The WHERE clause skips accounts that are currently locked, so a failure never extends a lock
+ * (this also closes the check-then-update race to a no-op rather than an extension).
+ *
+ * Trade-off: an account lock is a brute-force defence that an attacker with many IPs can use to
+ * lock a victim out. Mitigations: the lock is short (15 min), is not extended while locked, and
+ * a correct password after expiry resets everything.
+ */
 export async function recordLoginFailure(
   db: Db,
   userId: string,
@@ -99,15 +111,23 @@ export async function recordLoginFailure(
   threshold: number,
   lockSec: number,
 ): Promise<void> {
-  const until = new Date(now.getTime() + lockSec * 1000);
+  const n = now.toISOString();
+  const until = new Date(now.getTime() + lockSec * 1000).toISOString();
+  const expired = sql`(${users.lockedUntil} is not null and ${users.lockedUntil} <= ${n}::timestamptz)`;
+  const next = sql`(case when ${expired} then 1 else ${users.failedLogins} + 1 end)`;
   await db
     .update(users)
     .set({
-      failedLogins: sql`${users.failedLogins} + 1`,
-      lockedUntil: sql`case when ${users.failedLogins} + 1 >= ${threshold} then ${until.toISOString()}::timestamptz else ${users.lockedUntil} end`,
+      failedLogins: next,
+      lockedUntil: sql`case when ${next} >= ${threshold} then ${until}::timestamptz when ${expired} then null else ${users.lockedUntil} end`,
       updatedAt: now,
     })
-    .where(eq(users.id, userId));
+    .where(
+      and(
+        eq(users.id, userId),
+        sql`(${users.lockedUntil} is null or ${users.lockedUntil} <= ${n}::timestamptz)`,
+      ),
+    );
 }
 
 export async function recordLoginSuccess(

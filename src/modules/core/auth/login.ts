@@ -13,9 +13,10 @@ import {
 
 export const LOGIN_LIMITS = {
   ip: { max: 30, windowSec: 900 } satisfies ThrottleLimit,
-  // Higher than LOCK_THRESHOLD so the lock (not the throttle) answers the 11th attempt.
+  // 20, not 10: must exceed LOCK_THRESHOLD so the lock (not the throttle) answers the 11th attempt.
   acct: { max: 20, windowSec: 900 } satisfies ThrottleLimit,
 };
+export const MAX_EMAIL_LENGTH = 320;
 export const LOCK_THRESHOLD = 10;
 export const LOCK_SECONDS = 15 * 60;
 
@@ -50,6 +51,7 @@ export async function login(
   const email = normalizeEmail(input.email);
 
   await checkThrottle(db, `login:ip:${input.ip}`, limits.ip, now);
+  if (email.length > MAX_EMAIL_LENGTH) return FAIL; // generic failure, after the IP throttle
   await checkThrottle(db, `login:acct:${email}`, limits.acct, now);
 
   const user = await findUserByEmail(db, email);
@@ -62,6 +64,8 @@ export async function login(
   const locked = user.lockedUntil !== null && user.lockedUntil.getTime() > at.getTime();
   const valid = await verifyPassword(user.passwordHash, input.password);
   if (locked || !valid || !user.emailVerifiedAt || user.status !== "active") {
+    // Bounded TOCTOU: the UPDATE itself skips currently-locked rows, so concurrent attempts can
+    // only add failures, never extend a lock; total attempts are capped by the account throttle.
     if (!locked && !valid) {
       await recordLoginFailure(db, user.id, at, LOCK_THRESHOLD, LOCK_SECONDS);
     }
