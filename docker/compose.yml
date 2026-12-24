@@ -1,0 +1,34 @@
+# Local development services. Reads passwords from ../.env (copy .env.example to .env).
+name: bizos
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-postgres}
+      POSTGRES_DB: postgres
+      BIZOS_DB_NAME: bizos
+      BIZOS_MIGRATOR_PASSWORD: ${BIZOS_MIGRATOR_PASSWORD:-bizos_migrator}
+      BIZOS_APP_PASSWORD: ${BIZOS_APP_PASSWORD:-bizos_app}
+    ports:
+      - "${POSTGRES_HOST_PORT:-5433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./roles.sql:/docker-entrypoint-roles/roles.sql:ro
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d bizos"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  mailpit:
+    image: axllent/mailpit:latest
+    restart: unless-stopped
+    ports:
+      - "1025:1025"
+      - "8025:8025"
+
+volumes:
+  pgdata:
