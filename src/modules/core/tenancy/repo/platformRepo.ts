@@ -1,5 +1,5 @@
-import { and, count, desc, eq, sql } from "drizzle-orm";
-import type { Db } from "../../db/client";
+import { and, count, desc, eq, isNull, sql } from "drizzle-orm";
+import type { Db, Tx } from "../../db/client";
 import { emailTokens, platformAdmins, tenants, users } from "../../db/schema";
 
 export type PlatformRole = "super_admin" | "admin" | "support";
@@ -87,4 +87,61 @@ export async function tenantStats(
   return new Map(
     r.rows.map((x) => [x.tenant_id, { planCode: x.plan_code, memberCount: Number(x.member_count) }]),
   );
+}
+
+/** Row-locks the tenant (FOR UPDATE) and returns its status, or null when it does not exist. */
+export async function lockTenantStatus(tx: Tx, tenantId: string): Promise<string | null> {
+  const [r] = await tx
+    .select({ status: tenants.status })
+    .from(tenants)
+    .where(eq(tenants.id, tenantId))
+    .for("update");
+  return r?.status ?? null;
+}
+
+export async function setTenantStatusTx(
+  tx: Tx,
+  tenantId: string,
+  status: "active" | "suspended",
+): Promise<void> {
+  await tx.update(tenants).set({ status, updatedAt: new Date() }).where(eq(tenants.id, tenantId));
+}
+
+/**
+ * Re-issues a password-set token for a platform admin who has never set a password. Eligible only
+ * when an ACTIVE platform_admins row exists, the user is active and users.password_hash IS NULL.
+ * Locks the user row, invalidates unused reset tokens, inserts the new one. Returns false when not eligible.
+ */
+export async function reissueResetToken(
+  db: Db,
+  email: string,
+  tok: { tokenHash: string; expiresAt: Date; now: Date },
+): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const [u] = await tx
+      .select({ id: users.id })
+      .from(users)
+      .innerJoin(platformAdmins, eq(platformAdmins.userId, users.id))
+      .where(
+        and(
+          eq(users.email, email),
+          eq(users.status, "active"),
+          isNull(users.passwordHash),
+          eq(platformAdmins.isActive, true),
+        ),
+      )
+      .for("update", { of: users });
+    if (!u) return false;
+    await tx
+      .update(emailTokens)
+      .set({ usedAt: tok.now, updatedAt: tok.now })
+      .where(and(eq(emailTokens.userId, u.id), eq(emailTokens.purpose, "reset"), isNull(emailTokens.usedAt)));
+    await tx.insert(emailTokens).values({
+      userId: u.id,
+      purpose: "reset",
+      tokenHash: tok.tokenHash,
+      expiresAt: tok.expiresAt,
+    });
+    return true;
+  });
 }

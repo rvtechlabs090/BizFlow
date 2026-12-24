@@ -14,11 +14,17 @@ CREATE POLICY subscription_lookup_definer ON "subscriptions" AS PERMISSIVE FOR S
 
 CREATE FUNCTION platform_tenant_stats(p_tenant_ids uuid[])
 RETURNS TABLE (tenant_id uuid, plan_code text, member_count integer)
-LANGUAGE sql
+LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
+BEGIN
+  -- Bounded: one page of tenants at a time (platform pageSize is clamped to 100).
+  IF cardinality(p_tenant_ids) > 100 THEN
+    RAISE EXCEPTION 'platform_tenant_stats: at most 100 tenant ids' USING ERRCODE = '22023';
+  END IF;
+  RETURN QUERY
   SELECT t.id,
     (SELECT p.code
        FROM public.subscriptions s
@@ -30,7 +36,15 @@ AS $$
        FROM public.memberships m
       WHERE m.tenant_id = t.id AND m.status = 'active')
   FROM public.tenants t
-  WHERE t.id = ANY (p_tenant_ids)
+  WHERE t.id = ANY (p_tenant_ids);
+END
 $$;--> statement-breakpoint
 REVOKE EXECUTE ON FUNCTION platform_tenant_stats(uuid[]) FROM PUBLIC;--> statement-breakpoint
 GRANT EXECUTE ON FUNCTION platform_tenant_stats(uuid[]) TO bizos_app;
+--> statement-breakpoint
+
+-- platform_admins is written at runtime only by INSERT (first-admin creation). Role changes and
+-- deactivation are deliberate operator actions done as bizos_migrator, never by the app role, so a
+-- compromised app connection cannot promote itself or alter staff. (Cascade deletes from users run
+-- as the table owner and are unaffected.)
+REVOKE UPDATE, DELETE, TRUNCATE ON "platform_admins" FROM bizos_app;

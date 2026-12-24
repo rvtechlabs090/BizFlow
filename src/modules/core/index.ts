@@ -68,6 +68,8 @@ export {
   getPlatformRole,
   getTenantStatus,
   createPlatformAdminUser,
+  reissuePlatformAdminToken,
+  changeTenantStatusAudited,
   listTenantMetadata,
   type PlatformRole,
   type TenantMetadata,

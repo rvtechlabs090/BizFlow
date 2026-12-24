@@ -7,4 +7,4 @@ export {
   type PlatformLoginResult,
 } from "./service/auth";
 export { listTenants, setTenantStatus, MAX_PAGE_SIZE, type TenantSummary } from "./service/tenants";
-export { createPlatformAdmin } from "./service/admins";
+export { createPlatformAdmin, reissuePlatformAdminLink } from "./service/admins";

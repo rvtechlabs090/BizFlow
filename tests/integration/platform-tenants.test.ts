@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { desc, eq } from "drizzle-orm";
+import { desc, eq, sql } from "drizzle-orm";
 import { newId } from "@/lib/ids";
-import { ForbiddenError, NotFoundError, UnauthenticatedError, ValidationError } from "@/lib/errors";
+import { ConflictError, ForbiddenError, NotFoundError, UnauthenticatedError, ValidationError } from "@/lib/errors";
 import {
   createMemoryMailer,
   createSession,
@@ -16,6 +16,7 @@ import {
   createPlatformAdmin,
   listTenants,
   platformLogin,
+  reissuePlatformAdminLink,
   resolvePlatformActor,
   setTenantStatus,
   type PlatformActor,
@@ -23,12 +24,14 @@ import {
 import {
   memberships,
   platformAdmins,
+  tenants,
   platformAuditLogs,
   users,
 } from "@/modules/core/db/schema";
 import { provisionTenant } from "@/modules/core/tenancy/provisioning";
 import { ContextCache } from "@/modules/core/tenancy/contextCache";
-import { asTenant, createTestDatabase, rejection, type TestDatabase } from "./helpers/db";
+import { changeTenantStatusAudited } from "@/modules/core";
+import { asTenant, createTestDatabase, pgCode, rejection, type TestDatabase } from "./helpers/db";
 
 const meta = { ip: "10.9.0.1", requestId: "req-platform" };
 const PASSWORD = "Correct-Horse-Battery-9";
@@ -157,6 +160,42 @@ describe("platform admin", () => {
       );
     });
 
+    it("reissues the link only for an active platform admin without a password", async () => {
+      const email = `reissue-${newId()}@example.com`;
+      const r = await createPlatformAdmin(t.appDb, { email, name: "Re Issue" });
+      if (!r.created) throw new Error("expected created");
+      const first = new URL(r.link).searchParams.get("token")!;
+      const again = await reissuePlatformAdminLink(t.appDb, email.toUpperCase());
+      expect(again.reissued).toBe(true);
+      if (!again.reissued) return;
+      const mailer = createMemoryMailer();
+      expect(await resetPassword(t.appDb, first, PASSWORD, { mailer })).toEqual({ ok: false }); // old link invalidated
+      expect(await resetPassword(t.appDb, new URL(again.link).searchParams.get("token")!, PASSWORD, { mailer })).toEqual({ ok: true });
+      // now has a password: not eligible
+      expect(await reissuePlatformAdminLink(t.appDb, email)).toEqual({ reissued: false });
+    });
+
+    it("reissue is not eligible for tenant users, unknown emails or inactive admins", async () => {
+      const plain = await mkUser("plain-nopw", { password: false });
+      const [pu] = await t.migratorDb.select().from(users).where(eq(users.id, plain));
+      expect(await reissuePlatformAdminLink(t.appDb, pu!.email)).toEqual({ reissued: false });
+      expect(await reissuePlatformAdminLink(t.appDb, "nobody@nowhere.test")).toEqual({ reissued: false });
+      const inactive = await mkUser("inactive-nopw", { password: false });
+      await t.migratorDb.insert(platformAdmins).values({ userId: inactive, platformRole: "admin", isActive: false });
+      const [iu] = await t.migratorDb.select().from(users).where(eq(users.id, inactive));
+      expect(await reissuePlatformAdminLink(t.appDb, iu!.email)).toEqual({ reissued: false });
+    });
+
+    it("the app role cannot update or delete platform_admins", async () => {
+      const id = await mkPlatformUser("support");
+      for (const q of [
+        t.appDb.update(platformAdmins).set({ platformRole: "super_admin" }).where(eq(platformAdmins.userId, id)),
+        t.appDb.delete(platformAdmins).where(eq(platformAdmins.userId, id)),
+      ]) {
+        expect(pgCode(await rejection(q))).toBe("42501");
+      }
+    });
+
     it("refuses to touch an existing user (same email, any case)", async () => {
       const id = await mkUser("existing");
       const [u] = await t.migratorDb.select().from(users).where(eq(users.id, id));
@@ -258,6 +297,62 @@ describe("platform admin", () => {
       expect(await t.migratorDb.select().from(platformAuditLogs).where(eq(platformAuditLogs.entityId, tenantId))).toHaveLength(2);
     });
 
+    it("rolls the status change back when the audit insert fails (atomic)", async () => {
+      const { tenantId } = await prov("Atomic Co");
+      const admin = await actorFor("admin");
+      await t.migratorDb.execute(sql.raw(`create function pg_temp_fail() returns trigger language plpgsql as $$ begin raise exception 'audit boom'; end $$`));
+      await t.migratorDb.execute(sql.raw(`create trigger fail_audit before insert on platform_audit_logs for each row execute function pg_temp_fail()`));
+      try {
+        await rejection(setTenantStatus(t.appDb, admin, tenantId, "suspended", "should roll back"));
+      } finally {
+        await t.migratorDb.execute(sql.raw(`drop trigger fail_audit on platform_audit_logs`));
+        await t.migratorDb.execute(sql.raw(`drop function pg_temp_fail()`));
+      }
+      const [row] = await t.migratorDb.select().from(tenants).where(eq(tenants.id, tenantId));
+      expect(row!.status).toBe("active");
+      expect(await t.migratorDb.select().from(platformAuditLogs).where(eq(platformAuditLogs.entityId, tenantId))).toHaveLength(0);
+    });
+
+    it("two concurrent suspends: both succeed, exactly one audit row with an accurate before", async () => {
+      const { tenantId } = await prov("Concurrent Co");
+      const admin = await actorFor("admin");
+      // The first transaction stalls (holding the row lock) after its UPDATE so the second must wait on it.
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      const first = changeTenantStatusAudited(
+        t.appDb,
+        { tenantId, status: "suspended", actorUserId: admin.userId, ip: meta.ip, reason: "first" },
+        { afterUpdate: () => gate },
+      );
+      await new Promise((r) => setTimeout(r, 200));
+      const second = setTenantStatus(t.appDb, admin, tenantId, "suspended", "second");
+      await new Promise((r) => setTimeout(r, 200));
+      release();
+      await Promise.all([first, second]);
+      const rows = await t.migratorDb.select().from(platformAuditLogs).where(eq(platformAuditLogs.entityId, tenantId));
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.after).toEqual({ reason: "first", before: "active", after: "suspended" });
+    });
+
+    it("only active<->suspended: closed and pending cannot be changed", async () => {
+      const admin = await actorFor("admin");
+      for (const [from, to] of [
+        ["closed", "active"],
+        ["closed", "suspended"],
+        ["pending", "active"],
+        ["pending", "suspended"],
+      ] as const) {
+        const { tenantId } = await prov(`Transition ${from} ${to}`);
+        await t.migratorDb.update(tenants).set({ status: from }).where(eq(tenants.id, tenantId));
+        const err = await rejection(setTenantStatus(t.appDb, admin, tenantId, to, "invalid transition"));
+        expect(err).toBeInstanceOf(ConflictError);
+        expect((err as ConflictError).code).toBe("INVALID_TENANT_TRANSITION");
+        const [row] = await t.migratorDb.select().from(tenants).where(eq(tenants.id, tenantId));
+        expect(row!.status).toBe(from);
+        expect(await t.migratorDb.select().from(platformAuditLogs).where(eq(platformAuditLogs.entityId, tenantId))).toHaveLength(0);
+      }
+    });
+
     it("validates reason, status and tenant", async () => {
       const { tenantId } = await prov("Validation Co");
       const admin = await actorFor("admin");
@@ -326,6 +421,8 @@ describe("platform admin", () => {
       expect(zeroSize.rows.length).toBe(1);
       const nan = await listTenants(t.appDb, actor, { page: Number.NaN, pageSize: Number.NaN });
       expect(nan.rows.length).toBeGreaterThan(0);
+      const huge = await listTenants(t.appDb, actor, { page: Number.MAX_SAFE_INTEGER, pageSize: 100 });
+      expect(huge.rows).toEqual([]);
       const beyond = await listTenants(t.appDb, actor, { page: 9999, pageSize: 2 });
       expect(beyond.rows).toEqual([]);
       expect(beyond.total).toBe(all.total);

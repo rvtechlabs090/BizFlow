@@ -8,7 +8,7 @@ export async function insertAuditLog(tx: Tx, row: AuditRow): Promise<void> {
   await tx.insert(auditLogs).values(row);
 }
 
-export async function insertPlatformAuditLog(db: Db, row: PlatformAuditRow): Promise<void> {
+export async function insertPlatformAuditLog(db: Db | Tx, row: PlatformAuditRow): Promise<void> {
   await db.insert(platformAuditLogs).values(row);
 }
 
