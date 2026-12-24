@@ -46,7 +46,7 @@ export async function recordAudit(tx: Tx, ctx: AuditContext, e: AuditEvent): Pro
 }
 
 /** Appends a platform-staff audit row to the global `platform_audit_logs` (no tenant context needed). */
-export async function recordPlatformAudit(db: Db, e: PlatformAuditEvent): Promise<void> {
+export async function recordPlatformAudit(db: Db | Tx, e: PlatformAuditEvent): Promise<void> {
   await insertPlatformAuditLog(db, {
     actorUserId: e.actorUserId,
     action: e.action,
