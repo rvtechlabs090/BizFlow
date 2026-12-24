@@ -26,6 +26,8 @@ export const corePermissions = Object.freeze([
   core("core.user.read", true, "View users and memberships"),
   core("core.user.invite", false, "Invite users"),
   core("core.user.manage", false, "Edit, disable and remove users"),
+  // TODO: add a read-only `core.role.read` so role pickers do not need manage/invite/user.manage;
+  // until then listRoles accepts any of those three (see users/service/roles.ts).
   core("core.role.manage", false, "Create and edit roles and their permissions"),
   core("core.branch.manage", false, "Manage branches"),
   core("core.audit.read", true, "View the audit log"),

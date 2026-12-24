@@ -83,3 +83,9 @@ export {
   type Branch,
 } from "./settings";
 // --- end settings ---
+
+// --- Members, invitations and roles (Task 11A) ---
+export { inviteUser, acceptInvitation } from "./users/service/invitations";
+export { listMembers, setMemberRoles, disableMember, type Member } from "./users/service/members";
+export { listRoles, createRole, updateRolePermissions, type RoleView } from "./users/service/roles";
+// --- end Members, invitations and roles ---
