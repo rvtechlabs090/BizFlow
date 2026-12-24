@@ -14,6 +14,7 @@
     "db:up": "docker compose --env-file .env -f docker/compose.yml up -d",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx scripts/migrate.ts",
+    "seed": "tsx scripts/seed.ts",
     "db:rls-check": "tsx scripts/rls-check.ts"
   },
   "dependencies": {
