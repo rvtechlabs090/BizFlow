@@ -26,3 +26,17 @@ export {
   type Mailer,
   type MailMessage,
 } from "./auth/mailer";
+export {
+  createSession,
+  resolveSession,
+  revokeSession,
+  revokeAllForUser,
+  setActiveTenant,
+  sessionCookieOptions,
+  type CreateSessionInput,
+  type SessionCookieOptions,
+  type SessionKind,
+} from "./auth/session";
+export { login, type LoginResult } from "./auth/login";
+export { checkThrottle, type ThrottleLimit } from "./auth/throttle";
+export { normalizeEmail } from "./auth/normalizeEmail";
