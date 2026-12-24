@@ -13,7 +13,7 @@ export const emailSchema = z
   .pipe(z.email("Enter a valid email address").max(MAX_EMAIL_LENGTH, "Email is too long"));
 
 /** Cheap length bound only; strength rules live in validatePasswordPolicy. */
-const passwordInput = z
+export const passwordInput = z
   .string()
   .refine(
     (p) => p.length <= MAX_PASSWORD_LENGTH * 2 && [...p].length <= MAX_PASSWORD_LENGTH,

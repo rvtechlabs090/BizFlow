@@ -1,6 +1,9 @@
-import { ValidationError } from "@/lib/errors";
+import { ForbiddenError, ValidationError } from "@/lib/errors";
 import type { Tx } from "../../db/client";
-import { findRolesByIds } from "../repo/roleRepo";
+import { widestScope } from "../../authz/scope";
+import type { RequestContext } from "../../tenancy/context";
+import { listMembershipRoleIds } from "../repo/memberRepo";
+import { findRolesByIds, listGrantsForRoles, type Grant } from "../repo/roleRepo";
 
 export const OWNER_ROLE_KEY = "owner";
 
@@ -19,3 +22,30 @@ export async function requireTenantRoles(tx: Tx, roleIds: readonly string[]) {
 
 export const isOwnerRole = (r: { key: string; isSystem: boolean }) =>
   r.key === OWNER_ROLE_KEY && r.isSystem;
+
+/**
+ * Privilege-escalation guard: every (code, scope) in `grants` must be covered by the caller's own
+ * permissions (code held, and the caller's scope at least as wide). Owners hold everything.
+ */
+export function assertCanGrant(ctx: RequestContext, grants: readonly Grant[]): void {
+  for (const g of grants) {
+    const mine = ctx.permissions.get(g.code);
+    if (!mine || widestScope(mine, g.scope) !== mine) {
+      throw new ForbiddenError(
+        "GRANT_EXCEEDS_OWN_PERMISSIONS",
+        "You cannot grant permissions you do not hold",
+      );
+    }
+  }
+}
+
+/** assertCanGrant over the union of the grants of the given (tenant) roles. */
+export async function assertCanGrantRoles(tx: Tx, ctx: RequestContext, roleIds: string[]): Promise<void> {
+  assertCanGrant(ctx, await listGrantsForRoles(tx, roleIds));
+}
+
+/** True when the caller's own membership currently holds the system Owner role. */
+export async function callerIsOwner(tx: Tx, ctx: RequestContext, ownerRoleId: string | null): Promise<boolean> {
+  if (!ownerRoleId) return false;
+  return (await listMembershipRoleIds(tx, ctx.membershipId)).includes(ownerRoleId);
+}

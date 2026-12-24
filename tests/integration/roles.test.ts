@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { newId } from "@/lib/ids";
-import { rolePermissions } from "@/modules/core/db/schema";
+import { membershipRoles, rolePermissions } from "@/modules/core/db/schema";
 import { createSession } from "@/modules/core/auth/session";
 import { loadRequestContext } from "@/modules/core/tenancy/loadContext";
 import { seedCatalogs } from "@/modules/core/tenancy/seed";
@@ -102,7 +102,6 @@ describe("roles", () => {
     const role = await createRole(p.ownerCtx, { name: "Helper", permissions: [{ code: "core.dashboard.read", scope: "all" }] }, t.appDb);
     const m = await addMember(t, p.tenantId, []);
     await asTenant(t.migratorDb, p.tenantId, async (tx) => {
-      const { membershipRoles } = await import("@/modules/core/db/schema");
       await tx.insert(membershipRoles).values({ tenantId: p.tenantId, membershipId: m.membershipId, roleId: role.id });
     });
     const { token } = await createSession(t.appDb, { userId: m.userId, tenantId: p.tenantId, kind: "tenant", ip: "1.1.1.1", userAgent: "ua" });
@@ -159,5 +158,20 @@ describe("roles", () => {
     expect(await rejection(updateRolePermissions(a.ownerCtx, newId(), [], t.appDb))).toBeInstanceOf(NotFoundError);
     expect(await rejection(updateRolePermissions(a.ownerCtx, "nope", [], t.appDb))).toBeInstanceOf(NotFoundError);
     expect(await grants(b.tenantId, foreign)).toEqual(before);
+  });
+
+  it("a role manager cannot create or grant permissions beyond their own", async () => {
+    const p = await provision(t);
+    const limited = ctxFor(
+      { tenantId: p.tenantId, userId: p.ownerUserId, membershipId: p.ownerMembershipId },
+      ["core.role.manage", "core.dashboard.read"],
+    );
+    const code = async (fn: () => Promise<unknown>) => ((await rejection(fn())) as ForbiddenError).code;
+    expect(await code(() => createRole(limited, { name: "Sneaky", permissions: [{ code: "core.user.manage", scope: "all" }] }, t.appDb))).toBe("GRANT_EXCEEDS_OWN_PERMISSIONS");
+    const ok = await createRole(limited, { name: "Modest", permissions: [{ code: "core.dashboard.read", scope: "all" }] }, t.appDb);
+    expect(await code(() => updateRolePermissions(limited, ok.id, [{ code: "core.tenant.manage", scope: "all" }], t.appDb))).toBe("GRANT_EXCEEDS_OWN_PERMISSIONS");
+    expect(await grants(p.tenantId, ok.id)).toEqual(["core.dashboard.read:all"]);
+    // Owner holds everything and can grant anything.
+    await updateRolePermissions(p.ownerCtx, ok.id, [{ code: "core.tenant.manage", scope: "all" }], t.appDb);
   });
 });

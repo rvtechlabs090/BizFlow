@@ -18,7 +18,7 @@ import {
   setMembershipStatus,
 } from "../repo/memberRepo";
 import { listMembersSchema, MAX_PAGE_SIZE, memberRolesSchema, parseOrThrow } from "../validation/schemas";
-import { requireTenantRoles } from "./shared";
+import { assertCanGrantRoles, callerIsOwner, requireTenantRoles } from "./shared";
 
 export type Member = {
   membershipId: string;
@@ -88,9 +88,13 @@ async function assertOwnerRemains(tx: Tx, target: { id: string; status: string }
 }
 
 /**
- * Replaces a member's roles (needs `core.user.manage`). Changing whether the member holds the
- * Owner role additionally needs `core.role.manage` (OWNER_ROLE_RESTRICTED), and may never leave the
- * tenant without an active Owner (ConflictError LAST_OWNER). Unknown/other-tenant membership: 404.
+ * Replaces a member's roles (needs `core.user.manage`).
+ * Rank rules: roles being ADDED must be covered by the caller's own permissions
+ * (GRANT_EXCEEDS_OWN_PERMISSIONS); changing your own roles needs `core.role.manage`
+ * (SELF_ROLE_CHANGE); changing whether the member holds Owner needs `core.role.manage`, and touching
+ * a member who currently holds Owner requires the caller to be an Owner (OWNER_ROLE_RESTRICTED).
+ * Never leaves the tenant without an active Owner (ConflictError LAST_OWNER).
+ * Unknown/other-tenant membership: 404.
  */
 export async function setMemberRoles(
   ctx: RequestContext,
@@ -100,23 +104,33 @@ export async function setMemberRoles(
 ): Promise<void> {
   assertPermission(ctx, "core.user.manage");
   const data = parseOrThrow(memberRolesSchema, { roleIds });
-  await withTenant(
+  const targetId = await withTenant(
     ctx.tenantId,
     async (tx) => {
-      const target = await loadTarget(tx, membershipId);
+      const target0 = await loadTarget(tx, membershipId);
+      if (target0.id === ctx.membershipId && !ctx.permissions.has("core.role.manage")) {
+        throw new ForbiddenError("SELF_ROLE_CHANGE", "You cannot change your own roles");
+      }
       const wanted = await requireTenantRoles(tx, data.roleIds);
       const ownerRoleId = await findOwnerRoleId(tx);
       await advisoryLock(tx, `owners:${ctx.tenantId}`);
+      // Re-read under the lock: status/roles may have changed while waiting.
+      const target = (await findMembership(tx, target0.id)) ?? target0;
       const before = await listMembershipRoleIds(tx, target.id);
       const after = wanted.map((r) => r.id).sort();
       const hadOwner = !!ownerRoleId && before.includes(ownerRoleId);
       const willHaveOwner = !!ownerRoleId && after.includes(ownerRoleId);
+      if (hadOwner && !(await callerIsOwner(tx, ctx, ownerRoleId))) {
+        throw new ForbiddenError("OWNER_ROLE_RESTRICTED", "Only an Owner can change an Owner");
+      }
       if (hadOwner !== willHaveOwner) {
         if (!ctx.permissions.has("core.role.manage")) {
           throw new ForbiddenError("OWNER_ROLE_RESTRICTED", "Only role managers can change the Owner role");
         }
         if (hadOwner) await assertOwnerRemains(tx, target, ownerRoleId);
       }
+      const added = after.filter((id) => !before.includes(id));
+      await assertCanGrantRoles(tx, ctx, added);
       await replaceMembershipRoles(tx, ctx.tenantId, target.id, after);
       await recordAudit(tx, ctx, {
         action: "member.roles_changed",
@@ -125,16 +139,18 @@ export async function setMemberRoles(
         before: { roleIds: before },
         after: { roleIds: after },
       });
+      return target.id;
     },
     db,
   );
-  invalidateMembershipCache(membershipId);
+  invalidateMembershipCache(targetId);
 }
 
 /**
  * Disables a membership (needs `core.user.manage`); the member's next request fails because
- * membership status is read fresh, and the permission cache entry is dropped. Refuses to disable
- * the last active Owner (LAST_OWNER). Disabling an already-disabled member is a no-op.
+ * membership status is read fresh, and the permission cache entry is dropped. Disabling a member
+ * who holds Owner requires the caller to be an Owner (OWNER_ROLE_RESTRICTED) and never removes the
+ * last active Owner (LAST_OWNER). Disabling an already-disabled member is a no-op.
  */
 export async function disableMember(
   ctx: RequestContext,
@@ -142,14 +158,18 @@ export async function disableMember(
   db: Db = getAppDb(),
 ): Promise<void> {
   assertPermission(ctx, "core.user.manage");
-  await withTenant(
+  const targetId = await withTenant(
     ctx.tenantId,
     async (tx) => {
       const target0 = await loadTarget(tx, membershipId);
       const ownerRoleId = await findOwnerRoleId(tx);
       await advisoryLock(tx, `owners:${ctx.tenantId}`);
       const target = (await findMembership(tx, target0.id)) ?? target0;
-      if (target.status === "disabled") return;
+      if (target.status === "disabled") return target.id;
+      const holdsOwner = !!ownerRoleId && (await listMembershipRoleIds(tx, target.id)).includes(ownerRoleId);
+      if (holdsOwner && !(await callerIsOwner(tx, ctx, ownerRoleId))) {
+        throw new ForbiddenError("OWNER_ROLE_RESTRICTED", "Only an Owner can disable an Owner");
+      }
       await assertOwnerRemains(tx, target, ownerRoleId);
       await setMembershipStatus(tx, target.id, "disabled");
       await recordAudit(tx, ctx, {
@@ -159,8 +179,9 @@ export async function disableMember(
         before: { status: target.status },
         after: { status: "disabled" },
       });
+      return target.id;
     },
     db,
   );
-  invalidateMembershipCache(membershipId);
+  invalidateMembershipCache(targetId);
 }

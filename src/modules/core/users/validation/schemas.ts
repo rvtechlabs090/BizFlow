@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { ValidationError } from "@/lib/errors";
-import { emailSchema, fieldValidationError, parseOrThrow } from "../../auth/validation";
+import { emailSchema, fieldValidationError, parseOrThrow, passwordInput } from "../../auth/validation";
 import { allPermissions } from "../../authz/catalog";
 import type { Scope } from "../../tenancy/context";
 
@@ -16,16 +16,16 @@ const roleIds = z
   .min(1, "Choose at least one role")
   .max(MAX_ROLE_IDS, `At most ${MAX_ROLE_IDS} roles`);
 
-export const inviteSchema = z.object({
+export const inviteSchema = z.strictObject({
   email: emailSchema,
   roleIds,
 });
 
-export const memberRolesSchema = z.object({ roleIds });
+export const memberRolesSchema = z.strictObject({ roleIds });
 
-export const acceptSchema = z.object({
+export const acceptSchema = z.strictObject({
   name: z.string().trim().min(1, "Enter your name").max(120, "Name is too long").optional(),
-  password: z.string().optional(),
+  password: passwordInput.optional(),
 });
 
 export const roleNameSchema = z
@@ -34,12 +34,12 @@ export const roleNameSchema = z
   .min(2, "Role name must be 2-60 characters")
   .max(60, "Role name must be 2-60 characters");
 
-const grantSchema = z.object({
+const grantSchema = z.strictObject({
   code: z.string().max(100),
   scope: z.enum(scopes, { error: "Scope must be one of own, department, branch, all" }),
 });
 export const grantsSchema = z.array(grantSchema).max(allPermissions.length * 2, "Too many permissions");
-export const createRoleSchema = z.object({ name: roleNameSchema, permissions: grantsSchema });
+export const createRoleSchema = z.strictObject({ name: roleNameSchema, permissions: grantsSchema });
 
 export const listMembersSchema = z.object({
   page: z.number().int().catch(1),

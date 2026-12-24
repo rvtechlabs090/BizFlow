@@ -34,7 +34,7 @@ export async function mkUser(t: TestDatabase, label: string, over: Partial<typeo
   const id = newId();
   await t.migratorDb
     .insert(users)
-    .values({ id, email: `${label}-${id}@x.test`, name: label, passwordHash: "x", ...over });
+    .values({ id, email: `${label}-${id}@x.test`, name: label, passwordHash: "x", emailVerifiedAt: new Date(), ...over });
   return id;
 }
 

@@ -72,21 +72,23 @@ describe("member management and last-owner protection", () => {
     for (const mode of ["disable-disable", "demote-demote", "mixed"] as const) {
       const p = await provision(t, `Race ${mode}`);
       const second = await addMember(t, p.tenantId, ["owner"]);
-      const admin = await addMember(t, p.tenantId, ["business_admin"]);
-      const adminCtx = ctxFor({ tenantId: p.tenantId, userId: admin.userId, membershipId: admin.membershipId });
+      const ctx1 = p.ownerCtx;
+      const ctx2 = ctxFor({ tenantId: p.tenantId, userId: second.userId, membershipId: second.membershipId });
       const employee = await roleIdByKey(t, p.tenantId, "employee");
-      const demote = (id: string) => setMemberRoles(adminCtx, id, [employee], t.appDb);
-      const disable = (id: string) => disableMember(adminCtx, id, t.appDb);
+      const demote = (c: typeof ctx1, id: string) => setMemberRoles(c, id, [employee], t.appDb);
+      const disable = (c: typeof ctx1, id: string) => disableMember(c, id, t.appDb);
       const calls =
         mode === "disable-disable"
-          ? [disable(p.ownerMembershipId), disable(second.membershipId)]
+          ? [disable(ctx1, second.membershipId), disable(ctx2, p.ownerMembershipId)]
           : mode === "demote-demote"
-            ? [demote(p.ownerMembershipId), demote(second.membershipId)]
-            : [demote(p.ownerMembershipId), disable(second.membershipId)];
+            ? [demote(ctx1, second.membershipId), demote(ctx2, p.ownerMembershipId)]
+            : [demote(ctx1, second.membershipId), disable(ctx2, p.ownerMembershipId)];
       const res = await Promise.allSettled(calls);
       expect(res.filter((r) => r.status === "fulfilled")).toHaveLength(1);
       const failed = res.find((r) => r.status === "rejected") as PromiseRejectedResult;
-      expect(isLastOwner(failed.reason)).toBe(true);
+      // The loser fails either on LAST_OWNER, or (if the winner demoted the loser's actor first)
+      // because its actor is no longer an Owner.
+      expect(isLastOwner(failed.reason) || failed.reason instanceof ForbiddenError).toBe(true);
       const ownerRole = await roleIdByKey(t, p.tenantId, "owner");
       const activeOwners = await asTenant(t.migratorDb, p.tenantId, async (tx) => {
         const rows = await tx.select({ id: memberships.id, status: memberships.status, roleId: membershipRoles.roleId })
@@ -167,5 +169,38 @@ describe("member management and last-owner protection", () => {
     const ownerRole = await roleIdByKey(t, a.tenantId, "owner");
     expect(await rejection(setMemberRoles(manager, m.membershipId, [ownerRole], t.appDb))).toBeInstanceOf(ForbiddenError);
     await setMemberRoles(a.ownerCtx, m.membershipId, [ownerRole], t.appDb);
+  });
+
+  it("rank: a user manager cannot escalate themselves or touch Owners unless they are an Owner", async () => {
+    const p = await provision(t);
+    const admin = await addMember(t, p.tenantId, ["business_admin"]);
+    const adminCtx = ctxFor({ tenantId: p.tenantId, userId: admin.userId, membershipId: admin.membershipId }, ["core.user.manage", "core.dashboard.read"]);
+    const owner = await roleIdByKey(t, p.tenantId, "owner");
+    const adminRole = await roleIdByKey(t, p.tenantId, "business_admin");
+    const employee = await roleIdByKey(t, p.tenantId, "employee");
+    const target = await addMember(t, p.tenantId, ["employee"]);
+    // Self change is blocked without core.role.manage.
+    const self = await rejection(setMemberRoles(adminCtx, admin.membershipId, [owner], t.appDb));
+    expect((self as ForbiddenError).code).toBe("SELF_ROLE_CHANGE");
+    // Granting a role wider than the caller's own permissions is blocked.
+    const wide = await rejection(setMemberRoles(adminCtx, target.membershipId, [adminRole], t.appDb));
+    expect((wide as ForbiddenError).code).toBe("GRANT_EXCEEDS_OWN_PERMISSIONS");
+    // Roles within the caller's permissions are fine.
+    await setMemberRoles(adminCtx, target.membershipId, [employee], t.appDb);
+    // A second Owner exists, but a non-Owner cannot demote or disable an Owner.
+    const second = await addMember(t, p.tenantId, ["owner"]);
+    const fullAdmin = ctxFor({ tenantId: p.tenantId, userId: admin.userId, membershipId: admin.membershipId });
+    for (const call of [
+      () => setMemberRoles(fullAdmin, second.membershipId, [employee], t.appDb),
+      () => disableMember(fullAdmin, second.membershipId, t.appDb),
+      () => disableMember(adminCtx, second.membershipId, t.appDb),
+    ]) {
+      const e = await rejection(call());
+      expect((e as ForbiddenError).code).toBe("OWNER_ROLE_RESTRICTED");
+    }
+    expect(await statusOf(p.tenantId, second.membershipId)).toBe("active");
+    // An Owner can do all of it.
+    await setMemberRoles(p.ownerCtx, admin.membershipId, [adminRole, employee], t.appDb);
+    await disableMember(p.ownerCtx, second.membershipId, t.appDb);
   });
 });

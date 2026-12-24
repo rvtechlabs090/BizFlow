@@ -14,7 +14,7 @@ import {
 
 export async function findUserByEmail(tx: Tx, email: string) {
   const [u] = await tx
-    .select({ id: users.id, name: users.name, status: users.status })
+    .select({ id: users.id, name: users.name, status: users.status, emailVerifiedAt: users.emailVerifiedAt })
     .from(users)
     .where(eq(users.email, email));
   return u ?? null;
@@ -52,7 +52,11 @@ export async function countSeatsInUse(tx: Tx, now: Date, excludeEmail: string): 
   return (m?.n ?? 0) + pending.filter((p) => p.email !== excludeEmail).length;
 }
 
-/** Revokes pending invitations for an email by expiring them at `now` (no separate revoked column). */
+/**
+ * Revokes pending invitations for an email. There is no `revoked_at` column: revocation sets
+ * `expires_at = now`, so the token fails the `expires_at > now` check exactly like an expired one
+ * (identical `{ok:false}`), and it no longer counts as a pending seat.
+ */
 export async function revokePending(tx: Tx, email: string, now: Date): Promise<void> {
   await tx
     .update(invitations)
@@ -133,4 +137,28 @@ export async function reactivateMembership(tx: Tx, membershipId: string, invited
 export async function attachRoles(tx: Tx, tenantId: string, membershipId: string, roleIds: string[]) {
   if (roleIds.length === 0) return;
   await tx.insert(membershipRoles).values(roleIds.map((roleId) => ({ tenantId, membershipId, roleId })));
+}
+
+export async function findTenantStatus(tx: Tx, tenantId: string): Promise<string | null> {
+  const [t] = await tx.select({ status: tenants.status }).from(tenants).where(eq(tenants.id, tenantId));
+  return t?.status ?? null;
+}
+
+/**
+ * Takes over an existing UNVERIFIED account for the invited mailbox owner: replaces name and
+ * password hash, marks the email verified and clears lockout. Returns false if the account was
+ * verified in the meantime (caller then fails the accept).
+ */
+export async function takeOverUnverifiedUser(
+  tx: Tx,
+  userId: string,
+  fields: { name: string; passwordHash: string },
+  now: Date,
+): Promise<boolean> {
+  const rows = await tx
+    .update(users)
+    .set({ ...fields, emailVerifiedAt: now, failedLogins: 0, lockedUntil: null, updatedAt: now })
+    .where(and(eq(users.id, userId), isNull(users.emailVerifiedAt)))
+    .returning({ id: users.id });
+  return rows.length === 1;
 }

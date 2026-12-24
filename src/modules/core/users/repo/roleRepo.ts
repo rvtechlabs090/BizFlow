@@ -105,3 +105,13 @@ export async function replaceRoleGrants(
     grants.map((g) => ({ tenantId, roleId, permissionCode: g.code, scope: g.scope })),
   );
 }
+
+/** Union of grants of the given roles (current tenant). */
+export async function listGrantsForRoles(tx: Tx, roleIds: string[]): Promise<Grant[]> {
+  if (roleIds.length === 0) return [];
+  const rows = await tx
+    .select({ code: rolePermissions.permissionCode, scope: rolePermissions.scope })
+    .from(rolePermissions)
+    .where(inArray(rolePermissions.roleId, roleIds));
+  return rows;
+}

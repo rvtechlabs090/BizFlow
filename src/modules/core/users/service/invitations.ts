@@ -11,6 +11,8 @@ import type { Mailer } from "../../auth/mailer";
 import { hashPassword, validatePasswordPolicy } from "../../auth/password";
 import { generateToken, hashToken } from "../../auth/tokens";
 import { passwordPolicyMessage } from "../../auth/validation";
+import { invalidateMembershipCache } from "../../tenancy/contextCache";
+import { invalidateUnusedTokens, revokeUserSessions } from "../../auth/repo/emailTokenRepo";
 import { advisoryLock } from "../repo/lockRepo";
 import {
   attachRoles,
@@ -26,11 +28,13 @@ import {
   peekPending,
   reactivateMembership,
   revokePending,
+  findTenantStatus,
+  takeOverUnverifiedUser,
 } from "../repo/invitationRepo";
 import { findRolesByIds } from "../repo/roleRepo";
 import { invitationEmail } from "../mailTemplates";
 import { acceptSchema, fieldValidationError, inviteSchema, parseOrThrow } from "../validation/schemas";
-import { isOwnerRole, requireTenantRoles } from "./shared";
+import { assertCanGrantRoles, isOwnerRole, requireTenantRoles } from "./shared";
 
 export const INVITATION_TTL_MS = 7 * 24 * 3_600_000;
 
@@ -65,12 +69,16 @@ export async function inviteUser(
       if (roles.some(isOwnerRole) && !ctx.permissions.has("core.role.manage")) {
         throw new ForbiddenError("OWNER_ROLE_RESTRICTED", "Only role managers can assign the Owner role");
       }
+      await assertCanGrantRoles(tx, ctx, roles.map((r) => r.id));
       await advisoryLock(tx, `invite:${ctx.tenantId}`);
 
       const user = await findUserByEmail(tx, data.email);
       if (user) {
+        if (user.status !== "active") {
+          throw new ConflictError("USER_NOT_INVITABLE", "This account cannot be invited");
+        }
         const m = await findMembershipByUser(tx, user.id);
-        if (m && m.status === "active") {
+        if (m && m.status !== "disabled") {
           throw new ConflictError("ALREADY_MEMBER", "This person is already a member");
         }
       }
@@ -93,7 +101,7 @@ export async function inviteUser(
         invitedBy: ctx.userId,
       });
       await recordAudit(tx, ctx, {
-        action: "invitation_sent",
+        action: "invitation.sent",
         entityType: "invitation",
         entityId: invitationId,
         after: { email: data.email, roleIds: roles.map((r) => r.id) },
@@ -126,18 +134,23 @@ function parseToken(token: unknown): { tenantId: string; secret: string } | null
 
 /**
  * Accepts an invitation. Every failure (malformed, unknown, expired, used, revoked, wrong tenant
- * prefix, user disabled or already a member) returns the identical `{ ok: false }`.
+ * prefix, tenant not active, user disabled, already a member, invitation roles missing) returns the
+ * identical `{ ok: false }`.
  *
  * The tenant id prefix is the ONE client-supplied tenant id in the system: it only opens the RLS
  * scope; authentication is the secret's hash, so a wrong prefix finds nothing.
- * New email: name and a policy-compliant password are required (ValidationError BEFORE the token is
- * consumed); the user is created active with a verified email. Existing user: membership only,
- * their password and name are never touched. Single transaction; the token is consumed atomically.
+ * New email, or an existing UNVERIFIED account: name and a policy-compliant password are required
+ * (ValidationError BEFORE the token is consumed). A new user is created active and verified; an
+ * unverified account is taken over (name and password replaced, verified, sessions revoked, pending
+ * verify/reset tokens invalidated) so a pre-registering attacker cannot keep access. A VERIFIED
+ * existing user only gets the membership; their password and name are never touched.
+ * Single transaction; the token is consumed atomically.
  */
 export async function acceptInvitation(
   db: Db,
   input: { token: string; name?: string; password?: string },
   now: () => Date = () => new Date(),
+  meta: { ip: string; requestId: string } = { ip: "unknown", requestId: "unknown" },
 ): Promise<{ ok: boolean }> {
   const parsed = parseToken(input?.token);
   if (!parsed) return { ok: false };
@@ -145,15 +158,18 @@ export async function acceptInvitation(
   const at = now();
   const tokenHash = hashToken(parsed.secret);
 
-  return withTenant(
+  const result = await withTenant(
     parsed.tenantId,
-    async (tx): Promise<{ ok: boolean }> => {
+    async (tx): Promise<{ ok: boolean; reactivatedId?: string }> => {
       const inv = await peekPending(tx, tokenHash, at);
       if (!inv) return { ok: false };
+      if ((await findTenantStatus(tx, parsed.tenantId)) !== "active") return { ok: false };
+      const wantedRoles = [...new Set(inv.roleIds)];
+      const roleIds = (await findRolesByIds(tx, wantedRoles)).map((r) => r.id);
+      if (roleIds.length === 0 || roleIds.length !== wantedRoles.length) return { ok: false };
 
       const user = await findUserByEmail(tx, inv.email);
       let reactivate: string | null = null;
-      let passwordHash: string | null = null;
       if (user) {
         if (user.status !== "active") return { ok: false };
         const m = await findMembershipByUser(tx, user.id);
@@ -161,7 +177,10 @@ export async function acceptInvitation(
           if (m.status !== "disabled") return { ok: false };
           reactivate = m.id;
         }
-      } else {
+      }
+      const needsCredentials = !user || user.emailVerifiedAt === null;
+      let passwordHash: string | null = null;
+      if (needsCredentials) {
         const errors: Record<string, string> = {};
         if (!data.name) errors.name = "Enter your name";
         if (!data.password) errors.password = "Choose a password";
@@ -176,23 +195,27 @@ export async function acceptInvitation(
       if (!(await consumeInvitation(tx, tokenHash, at))) return { ok: false };
 
       let userId: string;
-      if (user) userId = user.id;
-      else {
+      if (user) {
+        userId = user.id;
+        if (needsCredentials) {
+          const taken = await takeOverUnverifiedUser(tx, user.id, { name: data.name!, passwordHash: passwordHash! }, at);
+          if (!taken) throw new TakeoverRace();
+          await revokeUserSessions(tx, user.id, at);
+          await invalidateUnusedTokens(tx, user.id, "verify", at);
+          await invalidateUnusedTokens(tx, user.id, "reset", at);
+        }
+      } else {
         const u = await insertUserIfAbsent(tx, {
           email: inv.email,
           name: data.name!,
           passwordHash: passwordHash!,
           emailVerifiedAt: at,
         });
-        // Lost a race with a concurrent signup: attach only; never touch the other account.
+        // Lost a race with a concurrent signup: never touch the other account; fail (rolls back).
+        if (!u.created) throw new TakeoverRace();
         userId = u.id;
-        if (!u.created) {
-          const m = await findMembershipByUser(tx, userId);
-          if (m) return { ok: false };
-        }
       }
 
-      const roleIds = (await findRolesByIds(tx, inv.roleIds)).map((r) => r.id);
       let membershipId: string;
       if (reactivate) {
         await reactivateMembership(tx, reactivate, inv.invitedBy);
@@ -209,18 +232,26 @@ export async function acceptInvitation(
       const actor: AuditContext = {
         tenantId: parsed.tenantId,
         userId,
-        ip: "",
-        requestId: "",
+        ip: meta.ip,
+        requestId: meta.requestId,
         actingAsSupport: false,
       };
       await recordAudit(tx, actor, {
         action: "invitation.accepted",
         entityType: "invitation",
         entityId: inv.id,
-        after: { membershipId, roleIds, newUser: !user },
+        after: { membershipId, roleIds, newUser: !user, accountTakenOver: !!user && needsCredentials },
       });
-      return { ok: true };
+      return { ok: true, reactivatedId: reactivate ?? undefined };
     },
     db,
-  );
+  ).catch((err) => {
+    if (err instanceof TakeoverRace) return { ok: false } as { ok: boolean; reactivatedId?: string };
+    throw err;
+  });
+  if (result.reactivatedId) invalidateMembershipCache(result.reactivatedId);
+  return { ok: result.ok };
 }
+
+/** Internal: rolls the accept transaction back and maps to the generic failure. */
+class TakeoverRace extends Error {}

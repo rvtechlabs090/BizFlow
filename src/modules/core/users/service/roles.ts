@@ -18,7 +18,7 @@ import {
   type Grant,
 } from "../repo/roleRepo";
 import { createRoleSchema, grantsSchema, parseOrThrow, validateGrants } from "../validation/schemas";
-import { isOwnerRole } from "./shared";
+import { assertCanGrant, isOwnerRole } from "./shared";
 
 export type RoleView = {
   id: string;
@@ -54,6 +54,7 @@ export async function createRole(
   assertPermission(ctx, "core.role.manage");
   const data = parseOrThrow(createRoleSchema, input);
   validateGrants(data.permissions);
+  assertCanGrant(ctx, data.permissions);
   return withTenant(
     ctx.tenantId,
     async (tx) => {
@@ -91,8 +92,9 @@ export async function updateRolePermissions(
   db: Db = getAppDb(),
 ): Promise<void> {
   assertPermission(ctx, "core.role.manage");
-  const grants = parseOrThrow(z.object({ permissions: grantsSchema }), { permissions }).permissions;
+  const grants = parseOrThrow(z.strictObject({ permissions: grantsSchema }), { permissions }).permissions;
   validateGrants(grants);
+  assertCanGrant(ctx, grants);
   await withTenant(
     ctx.tenantId,
     async (tx) => {

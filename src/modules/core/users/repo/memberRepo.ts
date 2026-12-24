@@ -116,9 +116,11 @@ export async function countOtherActiveOwners(tx: Tx, excludeMembershipId: string
     .from(memberships)
     .innerJoin(membershipRoles, eq(membershipRoles.membershipId, memberships.id))
     .innerJoin(roles, eq(roles.id, membershipRoles.roleId))
+    .innerJoin(users, eq(users.id, memberships.userId))
     .where(
       and(
         eq(memberships.status, "active"),
+        eq(users.status, "active"),
         eq(roles.key, "owner"),
         eq(roles.isSystem, true),
         ne(memberships.id, excludeMembershipId),

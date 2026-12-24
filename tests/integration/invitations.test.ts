@@ -1,13 +1,16 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { env } from "@/lib/env";
 import { ConflictError, ForbiddenError, ValidationError } from "@/lib/errors";
-import { invitations, membershipRoles, memberships, plans, users } from "@/modules/core/db/schema";
+import { invitations, membershipRoles, memberships, plans, sessions, tenants, users } from "@/modules/core/db/schema";
+import { createSession } from "@/modules/core/auth/session";
 import { createMemoryMailer } from "@/modules/core/auth/mailer";
 import { flushPendingMail } from "@/modules/core/auth/mailDispatch";
-import { hashToken } from "@/modules/core/auth/tokens";
+import { newId } from "@/lib/ids";
+import { generateToken, hashToken } from "@/modules/core/auth/tokens";
 import { hashPassword, verifyPassword } from "@/modules/core/auth/password";
 import { seedCatalogs } from "@/modules/core/tenancy/seed";
+import { createRole } from "@/modules/core/users/service/roles";
 import { acceptInvitation, inviteUser } from "@/modules/core/users/service/invitations";
 import { listMembers } from "@/modules/core/users/service/members";
 import { addMember, auditRows, ctxFor, mkUser, provision, roleIdByKey } from "./helpers/membersFixture";
@@ -60,7 +63,7 @@ describe("invitations", () => {
     expect(new Set(row.roleIds)).toEqual(new Set(inv.roleIds));
     expect(row.expiresAt.getTime() - row.createdAt.getTime()).toBeGreaterThan(6.9 * DAY);
     expect(row.expiresAt.getTime() - row.createdAt.getTime()).toBeLessThan(7.1 * DAY);
-    const audit = await auditRows(t, p.tenantId, "invitation_sent");
+    const audit = await auditRows(t, p.tenantId, "invitation.sent");
     expect(audit).toHaveLength(1);
     expect(JSON.stringify(audit[0])).not.toContain(secret!);
   });
@@ -180,8 +183,8 @@ describe("invitations", () => {
     const m = await addMember(t, p.tenantId, ["employee"]);
     const [u] = await t.migratorDb.select().from(users).where(eq(users.id, m.userId));
     // Inserted directly: the service would refuse with ALREADY_MEMBER.
-    const { token, hash } = (await import("@/modules/core/auth/tokens")).generateToken();
-    const invId = (await import("@/lib/ids")).newId();
+    const { token, hash } = generateToken();
+    const invId = newId();
     await asTenant(t.migratorDb, p.tenantId, (tx) =>
       tx.insert(invitations).values({
         id: invId, tenantId: p.tenantId, email: u!.email, roleIds: [], tokenHash: hash,
@@ -242,7 +245,7 @@ describe("invitations", () => {
     );
     expect(e3).toBeInstanceOf(ValidationError);
     // A caller who can invite but not manage roles cannot hand out Owner.
-    const inviter = ctxFor({ tenantId: p.tenantId, userId: p.ownerUserId, membershipId: p.ownerMembershipId }, ["core.user.invite"]);
+    const inviter = ctxFor({ tenantId: p.tenantId, userId: p.ownerUserId, membershipId: p.ownerMembershipId }, ["core.user.invite", "core.dashboard.read"]);
     const ownerRole = await roleIdByKey(t, p.tenantId, "owner");
     const e4 = await rejection(inviteUser(inviter, createMemoryMailer(), { email: "x2@x.test", roleIds: [ownerRole] }, t.appDb));
     expect(e4).toBeInstanceOf(ForbiddenError);
@@ -257,6 +260,112 @@ describe("invitations", () => {
     const roleId = await roleIdByKey(t, p.tenantId, "employee");
     expect(await rejection(inviteUser(none, createMemoryMailer(), { email: "q@x.test", roleIds: [roleId] }, t.appDb))).toBeInstanceOf(ForbiddenError);
     expect(await rejection(listMembers(none, { page: 1, pageSize: 10 }, t.appDb))).toBeInstanceOf(ForbiddenError);
+  });
+
+  async function rawInvite(p: Awaited<ReturnType<typeof provision>>, emailAddr: string, roleIds: string[]) {
+    const { token, hash } = generateToken();
+    await asTenant(t.migratorDb, p.tenantId, (tx) =>
+      tx.insert(invitations).values({
+        id: newId(), tenantId: p.tenantId, email: emailAddr, roleIds, tokenHash: hash,
+        expiresAt: new Date(Date.now() + DAY), invitedBy: p.ownerUserId,
+      }),
+    );
+    return `${p.tenantId}.${token}`;
+  }
+
+  it("role boundary: an invite-only caller cannot hand out roles wider than their own", async () => {
+    const p = await provision(t);
+    const inviter = ctxFor({ tenantId: p.tenantId, userId: p.ownerUserId, membershipId: p.ownerMembershipId }, ["core.user.invite", "core.dashboard.read"]);
+    const mk = (key: string) => roleIdByKey(t, p.tenantId, key);
+    await expect(inviteUser(inviter, createMemoryMailer(), { email: "ok@x.test", roleIds: [await mk("employee")] }, t.appDb)).resolves.toHaveProperty("invitationId");
+    for (const key of ["business_admin", "owner"]) {
+      const err = await rejection(inviteUser(inviter, createMemoryMailer(), { email: "no@x.test", roleIds: [await mk(key)] }, t.appDb));
+      expect(err).toBeInstanceOf(ForbiddenError);
+    }
+    const wide = await createRole(p.ownerCtx, { name: "Wider", permissions: [{ code: "core.user.manage", scope: "all" }] }, t.appDb);
+    const err = await rejection(inviteUser(inviter, createMemoryMailer(), { email: "no@x.test", roleIds: [wide.id] }, t.appDb));
+    expect((err as ForbiddenError).code).toBe("GRANT_EXCEEDS_OWN_PERMISSIONS");
+    // Scope matters too: a caller with core.user.read at 'own' cannot grant it at 'all'.
+    const scoped = await createRole(p.ownerCtx, { name: "Reader", permissions: [{ code: "core.user.read", scope: "all" }] }, t.appDb);
+    const narrow = ctxFor({ tenantId: p.tenantId, userId: p.ownerUserId, membershipId: p.ownerMembershipId }, ["core.user.invite", "core.user.read"], "own");
+    expect(await rejection(inviteUser(narrow, createMemoryMailer(), { email: "no@x.test", roleIds: [scoped.id] }, t.appDb))).toBeInstanceOf(ForbiddenError);
+    // The Owner can grant anything.
+    await inviteUser(p.ownerCtx, createMemoryMailer(), { email: "fine@x.test", roleIds: [await mk("business_admin")] }, t.appDb);
+  });
+
+  it("existing UNVERIFIED account is taken over, not attached (pre-registration hijack)", async () => {
+    const p = await provision(t);
+    const attackerHash = await hashPassword("attacker password 99");
+    const victimId = await mkUser(t, "victim", { passwordHash: attackerHash, emailVerifiedAt: null, name: "Attacker Name" });
+    const [v] = await t.migratorDb.select().from(users).where(eq(users.id, victimId));
+    await createSession(t.appDb, { userId: victimId, tenantId: null, kind: "tenant", ip: "9.9.9.9", userAgent: "ua" });
+    const inv = await invite(p, { email: v!.email });
+    // Credentials are required; missing/weak ones fail and the token stays usable.
+    expect(await rejection(acceptInvitation(t.appDb, { token: inv.token }))).toBeInstanceOf(ValidationError);
+    expect(await rejection(acceptInvitation(t.appDb, { token: inv.token, name: "Real Victim", password: "short" }))).toBeInstanceOf(ValidationError);
+    expect(await acceptInvitation(t.appDb, { token: inv.token, name: "Real Victim", password: STRONG })).toEqual({ ok: true });
+    const [after] = await t.migratorDb.select().from(users).where(eq(users.id, victimId));
+    expect(after!.name).toBe("Real Victim");
+    expect(after!.emailVerifiedAt).not.toBeNull();
+    expect(await verifyPassword(after!.passwordHash!, STRONG)).toBe(true);
+    expect(await verifyPassword(after!.passwordHash!, "attacker password 99")).toBe(false);
+    const rows = await t.migratorDb.select().from(sessions).where(eq(sessions.userId, victimId));
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.every((s) => s.revokedAt !== null)).toBe(true);
+    await asTenant(t.migratorDb, p.tenantId, async (tx) => {
+      expect(await tx.select().from(memberships).where(eq(memberships.userId, victimId))).toHaveLength(1);
+    });
+  });
+
+  it("accept fails (token not consumed) for an inactive tenant or an invitation without valid roles", async () => {
+    const p = await provision(t);
+    const empRole = await roleIdByKey(t, p.tenantId, "employee");
+    const noRoles = await rawInvite(p, "noroles@x.test", []);
+    const badRoles = await rawInvite(p, "badroles@x.test", [empRole, newId()]);
+    expect(await acceptInvitation(t.appDb, { token: noRoles, name: "N", password: STRONG })).toEqual({ ok: false });
+    expect(await acceptInvitation(t.appDb, { token: badRoles, name: "N", password: STRONG })).toEqual({ ok: false });
+    const good = await rawInvite(p, "susp@x.test", [empRole]);
+    await t.migratorDb.update(tenants).set({ status: "suspended" }).where(eq(tenants.id, p.tenantId));
+    expect(await acceptInvitation(t.appDb, { token: good, name: "N", password: STRONG })).toEqual({ ok: false });
+    await t.migratorDb.update(tenants).set({ status: "active" }).where(eq(tenants.id, p.tenantId));
+    expect(await acceptInvitation(t.appDb, { token: good, name: "N", password: STRONG })).toEqual({ ok: true });
+  });
+
+  it("accept records ip/requestId in the audit row", async () => {
+    const p = await provision(t);
+    const inv = await invite(p);
+    await acceptInvitation(t.appDb, { token: inv.token, name: "Meta", password: STRONG }, undefined, { ip: "7.7.7.7", requestId: "rq-1" });
+    const a = await auditRows(t, p.tenantId, "invitation.accepted");
+    expect(a[0]).toMatchObject({ ip: "7.7.7.7", requestId: "rq-1" });
+  });
+
+  it("concurrent accept of the same token: exactly one wins, one membership", async () => {
+    const p = await provision(t);
+    const inv = await invite(p);
+    const res = await Promise.all([
+      acceptInvitation(t.appDb, { token: inv.token, name: "Racer", password: STRONG }),
+      acceptInvitation(t.appDb, { token: inv.token, name: "Racer", password: STRONG }),
+    ]);
+    expect(res.map((r) => r.ok).sort()).toEqual([false, true]);
+    const [u] = await t.migratorDb.select().from(users).where(eq(users.email, inv.email));
+    await asTenant(t.migratorDb, p.tenantId, async (tx) => {
+      expect(await tx.select().from(memberships).where(eq(memberships.userId, u!.id))).toHaveLength(1);
+    });
+  });
+
+  it("concurrent invites at max_users-1: exactly one succeeds, the other PLAN_LIMIT", async () => {
+    const p = await provision(t);
+    await t.migratorDb.update(plans).set({ maxUsers: 2 }).where(eq(plans.code, "starter"));
+    try {
+      const roleId = await roleIdByKey(t, p.tenantId, "employee");
+      const go = (e: string) => inviteUser(p.ownerCtx, createMemoryMailer(), { email: e, roleIds: [roleId] }, t.appDb);
+      const res = await Promise.allSettled([go("c1@x.test"), go("c2@x.test")]);
+      expect(res.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+      const failed = res.find((r) => r.status === "rejected") as PromiseRejectedResult;
+      expect((failed.reason as ConflictError).code).toBe("PLAN_LIMIT");
+    } finally {
+      await t.migratorDb.update(plans).set({ maxUsers: 5 }).where(eq(plans.code, "starter"));
+    }
   });
 });
 
@@ -293,7 +402,6 @@ describe("listMembers", () => {
 
   it("caps pageSize at 100", async () => {
     const p = await provision(t, "Big Co");
-    await t.migratorDb.execute(sql`select 1`);
     for (let i = 0; i < 101; i++) await addMember(t, p.tenantId, ["employee"]);
     const r = await listMembers(p.ownerCtx, { page: 1, pageSize: 1000 }, t.appDb);
     expect(r.rows).toHaveLength(100);
