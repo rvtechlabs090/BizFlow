@@ -21,7 +21,7 @@ const all = (...codes: string[]): PermissionGrant[] =>
  * - all other roles: `core.dashboard.read` only (that permission has no scope, so `all`).
  *   Each later phase appends its module's permission codes to the relevant templates below.
  */
-export const roleTemplates: readonly RoleTemplate[] = [
+const templates: RoleTemplate[] = [
   {
     key: "owner",
     name: "Owner",
@@ -62,3 +62,11 @@ export const roleTemplates: readonly RoleTemplate[] = [
     }),
   ),
 ];
+
+// Frozen so callers cannot mutate the shared templates.
+for (const t of templates) {
+  for (const p of t.permissions) Object.freeze(p);
+  Object.freeze(t.permissions);
+  Object.freeze(t);
+}
+export const roleTemplates: readonly RoleTemplate[] = Object.freeze(templates);

@@ -4,6 +4,11 @@ import { modules, permissions, planModules, plans } from "../../db/schema";
 import type { PermissionDef } from "../../authz/catalog";
 import { moduleSeeds, planSeeds } from "../catalogData";
 
+/**
+ * NOTE: re-seeding resets plan structural fields (name, prices, limits, is_active) and plan_modules
+ * to the seed values. Those are placeholders for now; operator-managed values would need a
+ * different strategy (e.g. insert-only for plans).
+ */
 /** Upserts modules, permissions, plans and plan_modules in one transaction (global tables). */
 export async function upsertCatalogs(
   db: Db,

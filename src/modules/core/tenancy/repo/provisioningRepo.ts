@@ -12,6 +12,7 @@ import {
   tenantModules,
   tenantProfiles,
   tenants,
+  users,
 } from "../../db/schema";
 import type { Scope } from "../context";
 
@@ -131,4 +132,9 @@ export async function insertTenantModules(
       enabledAt: new Date(),
     })),
   );
+}
+
+export async function findUserStatus(tx: Tx, userId: string): Promise<string | undefined> {
+  const [u] = await tx.select({ status: users.status }).from(users).where(eq(users.id, userId));
+  return u?.status;
 }

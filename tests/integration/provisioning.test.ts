@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { and, count, eq } from "drizzle-orm";
+import type { Tx } from "@/modules/core/db/client";
 import { newId } from "@/lib/ids";
-import { NotFoundError, ValidationError } from "@/lib/errors";
+import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import {
   auditLogs,
   branches,
@@ -336,6 +337,132 @@ describe("seed catalogs and tenant provisioning", () => {
         },
         t.appDb,
       );
+    });
+
+    it.each(["afterMemberships", "beforeAudit"] as const)(
+      "rolls back everything when a failure happens at the %s step",
+      async (hook) => {
+        const before = await countTenants();
+        const ownerUserId = await mkUser("rollback2");
+        let seenTenantId = "";
+        const tables = [
+          tenantProfiles,
+          branches,
+          roles,
+          rolePermissions,
+          memberships,
+          membershipRoles,
+          subscriptions,
+          tenantModules,
+          auditLogs,
+        ] as const;
+        const err = await rejection(
+          provisionTenant(
+            t.appDb,
+            { name: "Late Rollback", ownerUserId, planCode: "starter", ip: "1.1.1.1" },
+            {
+              [hook]: async (tx: Tx) => {
+                const [row] = await tx.select().from(roles);
+                seenTenantId = row!.tenantId;
+                // Rows really are present at this point, so the later emptiness check is meaningful.
+                for (const table of [
+                  tenantProfiles,
+                  branches,
+                  roles,
+                  rolePermissions,
+                  memberships,
+                  membershipRoles,
+                  subscriptions,
+                ]) {
+                  expect((await tx.select().from(table)).length).toBeGreaterThan(0);
+                }
+                if (hook === "beforeAudit") {
+                  expect((await tx.select().from(tenantModules)).length).toBeGreaterThan(0);
+                }
+                throw new Error("injected-late");
+              },
+            },
+          ),
+        );
+        expect((err as Error).message).toBe("injected-late");
+        expect(await countTenants()).toBe(before);
+        expect(
+          await t.migratorDb.select().from(tenants).where(eq(tenants.id, seenTenantId)),
+        ).toHaveLength(0);
+        await withTenant(
+          seenTenantId,
+          async (tx) => {
+            for (const table of tables) {
+              expect(await tx.select().from(table)).toHaveLength(0);
+            }
+          },
+          t.appDb,
+        );
+      },
+    );
+
+    it("rejects an unknown owner (NotFound) and a disabled owner (Forbidden) with zero rows", async () => {
+      const before = await countTenants();
+      expect(
+        await rejection(provisionTenant(t.appDb, input({ ownerUserId: newId() }) as never)),
+      ).toBeInstanceOf(NotFoundError);
+      const disabled = await mkUser("disabled");
+      await t.migratorDb.update(users).set({ status: "disabled" }).where(eq(users.id, disabled));
+      expect(
+        await rejection(provisionTenant(t.appDb, input({ ownerUserId: disabled }) as never)),
+      ).toBeInstanceOf(ForbiddenError);
+      expect(await countTenants()).toBe(before);
+    });
+
+    it("provisions an owner whose email is not yet verified", async () => {
+      const r = await prov();
+      expect(r.tenantId).toBeTruthy();
+    });
+
+    it("concurrent creations with the same name all succeed with distinct slugs", async () => {
+      const owners = await Promise.all([1, 2, 3, 4].map((i) => mkUser(`conc${i}`)));
+      const results = await Promise.all(
+        owners.map((ownerUserId) =>
+          provisionTenant(t.appDb, input({ name: "Race Co", ownerUserId }) as never),
+        ),
+      );
+      const rows = await t.migratorDb
+        .select({ slug: tenants.slug })
+        .from(tenants)
+        .where(eq(tenants.name, "Race Co"));
+      expect(results).toHaveLength(4);
+      expect(new Set(rows.map((r) => r.slug)).size).toBe(4);
+    });
+
+    it("falls back to 'business' for a name with no slug characters", async () => {
+      const { tenantId } = await prov({ name: "!!!" });
+      const [row] = await t.migratorDb.select().from(tenants).where(eq(tenants.id, tenantId));
+      expect(row!.slug).toMatch(/^business(-[a-z0-9]+)?$/);
+    });
+
+    it("re-seeding does not touch tenant rows", async () => {
+      const { tenantId } = await prov();
+      const snap = () =>
+        withTenant(
+          tenantId,
+          async (tx) => ({
+            roles: await tx.select().from(roles),
+            rp: await tx.select().from(rolePermissions),
+            tm: await tx.select().from(tenantModules),
+          }),
+          t.appDb,
+        );
+      const before = await snap();
+      await seedCatalogs(t.migratorDb);
+      expect(await snap()).toEqual(before);
+    });
+
+    it("exported catalog and templates are frozen", () => {
+      expect(Object.isFrozen(roleTemplates)).toBe(true);
+      expect(Object.isFrozen(roleTemplates[0])).toBe(true);
+      expect(Object.isFrozen(roleTemplates[0]!.permissions)).toBe(true);
+      expect(Object.isFrozen(allPermissions)).toBe(true);
+      expect(Object.isFrozen(corePermissions[0])).toBe(true);
     });
 
     it("rejects an unknown or inactive plan, and an invalid name, with zero rows written", async () => {

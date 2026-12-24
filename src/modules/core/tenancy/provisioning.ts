@@ -1,12 +1,18 @@
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
-import { NotFoundError, ValidationError } from "@/lib/errors";
+import {
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+  ValidationError,
+} from "@/lib/errors";
 import type { Db, Tx } from "../db/client";
 import { recordAudit } from "../audit/audit";
 import { roleTemplates } from "../authz/roleTemplates";
 import { setTenantContext } from "./withTenant";
 import {
   findActivePlan,
+  findUserStatus,
   insertHeadOffice,
   insertOwnerMembership,
   insertRole,
@@ -28,7 +34,22 @@ export type ProvisionInput = {
 /** TEST-ONLY failure-injection points; never pass these in production code. */
 export type ProvisionHooks = {
   afterRoles?: (tx: Tx) => void | Promise<void>;
+  /** After owner membership and trial subscription. */
+  afterMemberships?: (tx: Tx) => void | Promise<void>;
+  /** After tenant_modules, immediately before the audit row. */
+  beforeAudit?: (tx: Tx) => void | Promise<void>;
 };
+
+const MAX_SLUG_ATTEMPTS = 3;
+
+function isSlugViolation(err: unknown): boolean {
+  const e = err as
+    | { code?: unknown; constraint?: unknown; cause?: { code?: unknown; constraint?: unknown } }
+    | undefined;
+  const code = e?.cause?.code ?? e?.code;
+  const constraint = e?.cause?.constraint ?? e?.constraint;
+  return code === "23505" && constraint === "tenants_slug_unique";
+}
 
 const TRIAL_DAYS = 14;
 const nameSchema = z.string().trim().min(2).max(120);
@@ -43,9 +64,9 @@ function slugify(name: string): string {
   return (base || "business").slice(0, 60).replace(/-+$/g, "");
 }
 
-async function uniqueSlug(tx: Tx, name: string): Promise<string> {
+async function uniqueSlug(tx: Tx, name: string, forceSuffix: boolean): Promise<string> {
   const base = slugify(name);
-  let slug = base;
+  let slug = forceSuffix ? `${base}-${randomBytes(3).toString("hex")}` : base;
   while (await slugExists(tx, slug)) {
     slug = `${base}-${randomBytes(3).toString("hex")}`;
   }
@@ -63,6 +84,24 @@ export async function provisionTenant(
   input: ProvisionInput,
   hooks?: ProvisionHooks,
 ): Promise<{ tenantId: string; membershipId: string }> {
+  // The slug check-then-insert is not atomic; a concurrent creation of the same base name can
+  // win the unique index. The loser rolls back cleanly and is retried with a fresh random suffix.
+  for (let attempt = 0; attempt < MAX_SLUG_ATTEMPTS; attempt++) {
+    try {
+      return await provisionOnce(db, input, hooks, attempt > 0);
+    } catch (err) {
+      if (!isSlugViolation(err)) throw err;
+    }
+  }
+  throw new ConflictError("SLUG_TAKEN", "Could not allocate a unique business slug");
+}
+
+async function provisionOnce(
+  db: Db,
+  input: ProvisionInput,
+  hooks: ProvisionHooks | undefined,
+  forceSuffix: boolean,
+): Promise<{ tenantId: string; membershipId: string }> {
   const parsed = nameSchema.safeParse(input.name);
   if (!parsed.success) {
     throw new ValidationError({
@@ -72,12 +111,18 @@ export async function provisionTenant(
   const name = parsed.data;
 
   return db.transaction(async (tx) => {
+    // Owner must exist and be active (email verification is the caller's concern, not checked here).
+    const ownerStatus = await findUserStatus(tx, input.ownerUserId);
+    if (!ownerStatus) throw new NotFoundError("User not found");
+    if (ownerStatus !== "active") {
+      throw new ForbiddenError("user_not_active", "User is not active");
+    }
     const plan = await findActivePlan(tx, input.planCode);
     if (!plan) throw new NotFoundError("Plan not found");
 
     const tenantId = await insertTenant(tx, {
       name,
-      slug: await uniqueSlug(tx, name),
+      slug: await uniqueSlug(tx, name, forceSuffix),
     });
     await setTenantContext(tx, tenantId);
 
@@ -103,11 +148,13 @@ export async function provisionTenant(
       plan.id,
       new Date(Date.now() + TRIAL_DAYS * 24 * 60 * 60 * 1000),
     );
+    await hooks?.afterMemberships?.(tx);
     await insertTenantModules(
       tx,
       tenantId,
       [...new Set(["core", ...plan.moduleCodes])],
     );
+    await hooks?.beforeAudit?.(tx);
     await recordAudit(
       tx,
       {
