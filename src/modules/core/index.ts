@@ -68,3 +68,9 @@ export { invalidateTenantCache, invalidateMembershipCache } from "./tenancy/cont
 export { assertPermission, assertModule } from "./authz/assert";
 export { widestScope } from "./authz/scope";
 export { scopeFilterFor, type ScopeColumns } from "./authz/repo/scopeFilter";
+
+// --- Members, invitations and roles (Task 11A) ---
+export { inviteUser, acceptInvitation } from "./users/service/invitations";
+export { listMembers, setMemberRoles, disableMember, type Member } from "./users/service/members";
+export { listRoles, createRole, updateRolePermissions, type RoleView } from "./users/service/roles";
+// --- end Members, invitations and roles ---
