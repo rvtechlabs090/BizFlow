@@ -10,3 +10,19 @@ export {
   type PlatformAuditEvent,
 } from "./audit/audit";
 export { publishEvent } from "./audit/outbox";
+export {
+  hashPassword,
+  verifyPassword,
+  validatePasswordPolicy,
+  needsRehash,
+  dummyVerify,
+  type PasswordPolicyResult,
+} from "./auth/password";
+export { generateToken, hashToken, timingSafeEqualHex } from "./auth/tokens";
+export {
+  createSmtpMailer,
+  createMemoryMailer,
+  getMailer,
+  type Mailer,
+  type MailMessage,
+} from "./auth/mailer";

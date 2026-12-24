@@ -28,7 +28,7 @@ jobs:
       DATABASE_ADMIN_URL: postgres://postgres:postgres@localhost:5433/postgres
       APP_URL: http://localhost:3000
       SESSION_PEPPER: ci-session-pepper-ci-session-pepper-00
-      DATA_ENCRYPTION_KEY: ci-data-key-ci-data-key-ci-data-key-00
+      DATA_ENCRYPTION_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
       SMTP_URL: smtp://localhost:1025
       MAIL_FROM: BizOS <no-reply@bizos.local>
       NODE_ENV: test

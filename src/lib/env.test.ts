@@ -6,7 +6,7 @@ const valid = {
   DATABASE_MIGRATOR_URL: "postgres://bizos_migrator:pw@localhost:5432/bizos",
   APP_URL: "http://localhost:3000",
   SESSION_PEPPER: "a".repeat(32),
-  DATA_ENCRYPTION_KEY: "b".repeat(32),
+  DATA_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64"),
   SMTP_URL: "smtp://localhost:1025",
   MAIL_FROM: "BizOS <no-reply@bizos.local>",
   NODE_ENV: "test",
@@ -22,6 +22,15 @@ describe("parseEnv", () => {
     const env = parseEnv(valid);
     expect(env.DATABASE_URL).toBe(valid.DATABASE_URL);
     expect(env.NODE_ENV).toBe("test");
+  });
+
+  it("requires DATA_ENCRYPTION_KEY to be base64 of 32 bytes", () => {
+    expect(() => parseEnv({ ...valid, DATA_ENCRYPTION_KEY: "b".repeat(32) })).toThrowError(
+      /DATA_ENCRYPTION_KEY/,
+    );
+    expect(() =>
+      parseEnv({ ...valid, DATA_ENCRYPTION_KEY: Buffer.alloc(16).toString("base64") }),
+    ).toThrowError(/DATA_ENCRYPTION_KEY/);
   });
 
   it("rejects invalid values", () => {
