@@ -40,6 +40,15 @@ export {
 export { login, type LoginResult } from "./auth/login";
 export { checkThrottle, type ThrottleLimit } from "./auth/throttle";
 export { normalizeEmail } from "./auth/normalizeEmail";
+export { registerUser } from "./auth/registration";
+export { verifyEmail, requestPasswordReset, resetPassword } from "./auth/emailFlows";
+export {
+  registerSchema,
+  resetPasswordSchema,
+  emailSchema,
+  toFieldErrors,
+  passwordPolicyMessage,
+} from "./auth/validation";
 export {
   provisionTenant,
   createBusiness,
