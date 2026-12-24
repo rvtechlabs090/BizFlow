@@ -53,3 +53,9 @@ export {
   type PermissionGrant,
 } from "./authz/catalog";
 export { roleTemplates, type RoleTemplate } from "./authz/roleTemplates";
+export { loadRequestContext } from "./tenancy/loadContext";
+export { updateTenantStatus } from "./tenancy/status";
+export { invalidateTenantCache, invalidateMembershipCache } from "./tenancy/contextCache";
+export { assertPermission, assertModule } from "./authz/assert";
+export { widestScope } from "./authz/scope";
+export { scopeFilterFor, type ScopeColumns } from "./authz/repo/scopeFilter";
