@@ -1,12 +1,47 @@
 import { randomUUID } from "node:crypto";
+import { sql } from "drizzle-orm";
 import { Pool } from "pg";
-import { createDb, type Db } from "@/modules/core/db/client";
+import { createDb, type Db, type Tx } from "@/modules/core/db/client";
 import { runMigrations } from "@/modules/core/db/migrate";
 
 export interface TestDatabase {
   appDb: Db;
   migratorDb: Db;
   drop(): Promise<void>;
+}
+
+/**
+ * Runs `fn` in a transaction with `app.tenant_id` set (transaction-local). Needed even on the
+ * migrator handle: tenant tables use FORCE ROW LEVEL SECURITY, so the owner is not exempt.
+ */
+export async function asTenant<T>(
+  db: Db,
+  tenantId: string,
+  fn: (tx: Tx) => Promise<T>,
+): Promise<T> {
+  return db.transaction(async (tx) => {
+    await tx.execute(
+      sql`select set_config('app.tenant_id', ${tenantId}, true)`,
+    );
+    return fn(tx);
+  });
+}
+
+/** Postgres SQLSTATE of an error thrown through Drizzle (which wraps the driver error in `cause`). */
+export function pgCode(err: unknown): string | undefined {
+  const e = err as { code?: unknown; cause?: { code?: unknown } } | undefined;
+  const code = e?.cause?.code ?? e?.code;
+  return typeof code === "string" ? code : undefined;
+}
+
+/** Awaits `p`, expecting it to reject; returns the rejection (fails if it resolves). */
+export async function rejection(p: Promise<unknown>): Promise<unknown> {
+  try {
+    await p;
+  } catch (err) {
+    return err;
+  }
+  throw new Error("expected the operation to fail, but it succeeded");
 }
 
 function withDatabase(url: string, database: string): string {
@@ -31,7 +66,10 @@ export async function createTestDatabase(): Promise<TestDatabase> {
   const migratorUrl = requireEnv("DATABASE_MIGRATOR_URL");
   const name = `bizos_test_${randomUUID().replaceAll("-", "")}`;
 
-  const admin = new Pool({ connectionString: withDatabase(migratorUrl, "postgres"), max: 1 });
+  const admin = new Pool({
+    connectionString: withDatabase(migratorUrl, "postgres"),
+    max: 1,
+  });
   const handles: Db[] = [];
   const dropDatabase = async () => {
     await admin.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);

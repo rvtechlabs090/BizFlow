@@ -13,7 +13,8 @@
     "depcheck": "depcruise src --config .dependency-cruiser.cjs",
     "db:up": "docker compose --env-file .env -f docker/compose.yml up -d",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "tsx scripts/migrate.ts"
+    "db:migrate": "tsx scripts/migrate.ts",
+    "db:rls-check": "tsx scripts/rls-check.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.10.0",

@@ -49,3 +49,8 @@ jobs:
           -f docker/roles.sql
       - name: Integration tests
         run: npm run test:integration --if-present
+      - name: Migrate and check RLS coverage
+        env:
+          DATABASE_URL: postgres://bizos_app:bizos_app@localhost:5433/bizos_ci
+          DATABASE_MIGRATOR_URL: postgres://bizos_migrator:bizos_migrator@localhost:5433/bizos_ci
+        run: npm run db:migrate && npm run db:rls-check
