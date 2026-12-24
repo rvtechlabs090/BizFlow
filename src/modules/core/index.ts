@@ -2,3 +2,11 @@
 export { getAppDb, pingDb, closeDbPools, type Db, type Tx } from "./db/client";
 export { withTenant, setTenantContext } from "./tenancy/withTenant";
 export type { RequestContext, Scope } from "./tenancy/context";
+export {
+  recordAudit,
+  recordPlatformAudit,
+  type AuditContext,
+  type AuditEvent,
+  type PlatformAuditEvent,
+} from "./audit/audit";
+export { publishEvent } from "./audit/outbox";
