@@ -20,6 +20,7 @@ const core = (
 
 /** Phase 1 permission catalog. Codes are `<module>.<resource>.<action>` [05 §3.1]. */
 export const corePermissions = Object.freeze([
+  core("core.tenant.read", false, "View business settings and profile"),
   core("core.tenant.manage", false, "Manage business settings and profile"),
   core("core.module.manage", false, "Enable and disable modules"),
   core("core.user.read", true, "View users and memberships"),

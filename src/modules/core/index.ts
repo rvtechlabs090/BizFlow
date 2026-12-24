@@ -68,3 +68,18 @@ export { invalidateTenantCache, invalidateMembershipCache } from "./tenancy/cont
 export { assertPermission, assertModule } from "./authz/assert";
 export { widestScope } from "./authz/scope";
 export { scopeFilterFor, type ScopeColumns } from "./authz/repo/scopeFilter";
+
+// --- settings (Task 11 Part B) ---
+export {
+  getTenantProfile,
+  updateTenantProfile,
+  listModules,
+  setModuleEnabled,
+  createBranch,
+  updateBranch,
+  listBranches,
+  type TenantProfile,
+  type ModuleInfo,
+  type Branch,
+} from "./settings";
+// --- end settings ---
