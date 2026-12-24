@@ -1,0 +1,62 @@
+# 08 · Security & Payroll Risk Register
+
+Status: **Draft for review** · L = likelihood, I = impact (H/M/L). Owner is the role that must act.
+
+## A. Security and tenancy
+
+| ID | Risk | L | I | Mitigation | Verified by |
+|---|---|---|---|---|---|
+| S1 | A query forgets the tenant filter and leaks cross-tenant data | M | H | Postgres RLS + FORCE RLS; app role without BYPASSRLS; only `withTenant` handles; composite FKs | CI test: every tenant table has RLS; cross-tenant integration matrix |
+| S2 | Tenant context leaks across pooled connections | M | H | `set_config(..., true)` inside a transaction only; never session-level; context reset test | Integration test with pool size 1 |
+| S3 | IDOR: guessing record IDs inside a tenant (employee sees colleague's payslip) | H | H | Scope filters in queries; 404 for out-of-scope; UUIDs; per-resource tests | Permission/scope test suite |
+| S4 | Platform staff browse private payroll data | M | H | No default access; support grants, time-limited, masked fields, audited | Grant flow tests; audit review |
+| S5 | Credential stuffing / brute force | H | M | Throttling, lockout, generic errors, breached/common password check, MFA for sensitive roles | Automated tests; monitoring of failed-login rate |
+| S6 | Session theft | M | H | HttpOnly/Secure cookies, hashed tokens, rotation, revoke-all, short idle timeout | Security review |
+| S7 | Injection (SQL/XSS/CSV) | M | H | Parameterized queries only (Drizzle), Zod validation, React escaping, CSP, escape `=,+,-,@` prefixes in CSV/Excel exports | Lint ban on raw SQL strings; export tests |
+| S8 | Malicious file uploads | M | M | Type allowlist by magic bytes, size cap, random storage names, served as attachment from authorization route, never executed, optional ClamAV later | Upload tests |
+| S9 | Secrets in repo/logs | M | H | `.env` not committed, Zod env check, log redaction, secret scanning in CI | CI scan |
+| S10 | Vulnerable dependencies | M | M | Minimal deps, lockfile, `npm audit` + Dependabot, pin versions | CI |
+| S11 | Email abuse (reset/invite spam, cost) | M | M | Per-tenant and per-IP caps, queue throttling | Rate-limit tests |
+| S12 | Personal data law non-compliance (PDPA) | M | H | Data inventory, privacy notice, retention, export/erase workflow, DPA terms with customers (tenants are controllers, BizOS processor) | **Legal review before launch** |
+| S13 | Backups unencrypted or untested | M | H | Encrypted off-site; restore drill each month; documented RTO/RPO | Drill records |
+| S14 | Insider threat (developer or admin DB access) | L | H | Field-level encryption for NIC/bank; no prod DB access from laptops; audit of admin actions | Access review |
+| S15 | Denial of service on modest server | M | M | Proxy rate limits, pagination caps, export queue with limits, timeouts | Load test |
+
+## B. Payroll correctness and integrity
+
+| ID | Risk | L | I | Mitigation | Verified by |
+|---|---|---|---|---|---|
+| P1 | **Wrong statutory values (EPF/ETF/APIT) shipped or stale** | H | H | Rules are data with effective dates; templates labeled *unverified* until a qualified person verifies; "last verified on" visible to users; reminder job when budget/tax changes are expected; tenants confirm rule set before first run | Verification sign-off recorded in `statutory_rule_sets`; golden tests from official examples |
+| P2 | Floating-point errors | M | H | `numeric` in DB, `decimal.js` in code, explicit rounding mode per rule, rounding at defined points only | Property tests; golden cases |
+| P3 | Finalized payroll modified silently | L | H | State machine, DB triggers blocking update/delete, snapshots, checksum on finalize, audit | Trigger tests; checksum verification job |
+| P4 | Recalculation after rule/salary change alters history | M | H | Past runs read only from snapshots; effective-dated salary/rules; new versions instead of edits | Test: change rule, past payslip unchanged |
+| P5 | Corrections handled by hacks | M | M | Adjustment entries applied in next run, or formal reverse-and-rerun with audit | Workflow tests |
+| P6 | Payroll fraud (ghost employee, inflated salary, self-approval) | M | H | Segregation of duties, change history on salary, approval step, finalization re-auth, variance report vs previous month, audit | SoD tests; variance report |
+| P7 | Attendance edits after cutoff change pay | M | M | Period lock; unlock requires permission + audit | Lock tests |
+| P8 | Mid-month join/leave/salary-change proration errors | H | M | Explicit proration method setting; test fixtures for each case | Golden tests |
+| P9 | Overlapping/gap salary structures | M | M | Exclusion constraints on effective ranges | DB tests |
+| P10 | Loan/advance balance drift | M | M | Repayments recorded as rows linked to run items; balance derived and reconciled | Reconciliation test |
+| P11 | Concurrent runs for same period | M | H | Unique partial index; advisory lock during calculate/finalize | Concurrency test |
+| P12 | Payslip PDF differs from stored numbers | L | H | Render only from stored run lines; reference number and checksum on payslip | Snapshot tests |
+| P13 | Bank payment file errors cause wrong transfers | M | H | Preview + totals check, per-bank format tests, approval before export, file hash stored | Format tests |
+| P14 | Disputed numbers with no explanation | M | M | Calculation trace stored per line (inputs, rule version, rate) and viewable | UX review |
+
+## C. Product and business
+
+| ID | Risk | L | I | Mitigation |
+|---|---|---|---|---|
+| B1 | Scope too large for one developer | H | H | MVP = Core+HRM+Attendance+Payroll; strict phase gates; defer CRM/self-service polish |
+| B2 | Payroll liability: customers rely on wrong calculations | M | H | Clear terms; verification workflow; "review before finalize" UX; professional sign-off on rules |
+| B3 | Infra cost creeping | M | M | Single VPS, no Redis/Kubernetes, email caps, usage metrics per tenant |
+| B4 | Single point of failure (one server) | M | M | Backups, documented restore, uptime monitoring; HA only when revenue justifies |
+| B5 | Plan limits bypassed | M | L | Limits enforced in services, not UI |
+| B6 | Key-person risk (solo maintainer) | M | M | Documentation as definition of done; simple stack |
+| B7 | Customer data lock-in disputes | L | M | Self-service export; documented retention |
+
+## D. Top five to address first
+
+1. S1/S2 tenant isolation proven by tests **before** any HR table exists.
+2. P1 statutory data model + verification workflow **before** payroll UI.
+3. P3/P4 snapshot and immutability design **before** payroll calculation code.
+4. S3/S4 scope and support-access model **before** employee data screens.
+5. S12 legal review of PDPA obligations **before** onboarding any real customer.
