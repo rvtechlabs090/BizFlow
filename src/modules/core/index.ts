@@ -112,3 +112,7 @@ export {
 } from "./tenancy/dashboardService";
 export { getSessionInfo, type SessionInfo } from "./auth/sessionInfo";
 // --- end App shell / UI support ---
+
+// --- Audit log viewer (Task 12B) ---
+export { listAuditLogs, type AuditLogEntry } from "./audit/auditService";
+// --- end Audit log viewer ---
