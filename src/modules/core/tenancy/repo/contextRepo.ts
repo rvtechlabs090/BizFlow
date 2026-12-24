@@ -50,7 +50,7 @@ export async function findLatestSubscriptionStatus(tx: Tx): Promise<string | nul
   const [r] = await tx
     .select({ status: subscriptions.status })
     .from(subscriptions)
-    .orderBy(desc(subscriptions.createdAt))
+    .orderBy(desc(subscriptions.createdAt), desc(subscriptions.id))
     .limit(1);
   return r?.status ?? null;
 }
@@ -60,9 +60,11 @@ export async function setTenantStatus(
   db: Db,
   tenantId: string,
   status: "active" | "suspended" | "closed",
-): Promise<void> {
-  await db
+): Promise<number> {
+  const rows = await db
     .update(tenants)
     .set({ status, updatedAt: new Date() })
-    .where(eq(tenants.id, tenantId));
+    .where(eq(tenants.id, tenantId))
+    .returning({ id: tenants.id });
+  return rows.length;
 }

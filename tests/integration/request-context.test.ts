@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { and, eq } from "drizzle-orm";
 import { newId } from "@/lib/ids";
-import { ForbiddenError, UnauthenticatedError } from "@/lib/errors";
+import { ForbiddenError, NotFoundError, UnauthenticatedError, ValidationError } from "@/lib/errors";
 import {
   memberships,
   membershipRoles,
@@ -188,6 +188,7 @@ describe("loadRequestContext", () => {
       const cache = new ContextCache();
       await loadRequestContext(t.appDb, token, meta, { cache });
       await loadRequestContext(t.appDb, token, meta, { cache }); // warm
+      expect(cache.size).toBe(1);
       await updateTenantStatus(t.appDb, tenantId, "suspended", cache);
       const err = await rejection(loadRequestContext(t.appDb, token, meta, { cache }));
       expect((err as ForbiddenError).code).toBe("TENANT_INACTIVE");
@@ -195,7 +196,7 @@ describe("loadRequestContext", () => {
       await expect(loadRequestContext(t.appDb, token, meta, { cache })).resolves.toBeTruthy();
     });
 
-    it("disabled membership fails the next request after invalidateMembershipCache", async () => {
+    it("disabled membership fails the next request (status is read fresh, no invalidation needed)", async () => {
       const { tenantId } = await prov();
       const m = await addMember(tenantId, [await roleId(tenantId, "employee")]);
       const token = await session(m.userId, tenantId);
@@ -204,9 +205,59 @@ describe("loadRequestContext", () => {
       await asTenant(t.migratorDb, tenantId, (tx) =>
         tx.update(memberships).set({ status: "disabled" }).where(eq(memberships.id, m.membershipId)),
       );
-      invalidateMembershipCache(m.membershipId, cache);
       const err = await rejection(loadRequestContext(t.appDb, token, meta, { cache }));
       expect((err as ForbiddenError).code).toBe("NO_MEMBERSHIP");
+    });
+
+    it("invited membership -> NO_MEMBERSHIP", async () => {
+      const { tenantId } = await prov();
+      const m = await addMember(tenantId, []);
+      await asTenant(t.migratorDb, tenantId, (tx) =>
+        tx.update(memberships).set({ status: "invited" }).where(eq(memberships.id, m.membershipId)),
+      );
+      const err = await rejection(
+        loadRequestContext(t.appDb, await session(m.userId, tenantId), meta, { cache: new ContextCache() }),
+      );
+      expect((err as ForbiddenError).code).toBe("NO_MEMBERSHIP");
+    });
+
+    it("role permission change is served stale until invalidateMembershipCache, then fresh", async () => {
+      const { tenantId } = await prov();
+      const rid = await customRole(tenantId, "stale", [["core.user.read", "own"]]);
+      const m = await addMember(tenantId, [rid]);
+      const token = await session(m.userId, tenantId);
+      const cache = new ContextCache();
+      await loadRequestContext(t.appDb, token, meta, { cache });
+      await asTenant(t.migratorDb, tenantId, (tx) =>
+        tx.update(rolePermissions).set({ scope: "all" }).where(eq(rolePermissions.roleId, rid)),
+      );
+      expect((await loadRequestContext(t.appDb, token, meta, { cache })).permissions.get("core.user.read")).toBe("own");
+      invalidateMembershipCache(m.membershipId, cache);
+      expect((await loadRequestContext(t.appDb, token, meta, { cache })).permissions.get("core.user.read")).toBe("all");
+    });
+
+    it("cancelled subscription is blocked", async () => {
+      const { tenantId, ownerUserId } = await prov();
+      await asTenant(t.migratorDb, tenantId, (tx) =>
+        tx.update(subscriptions).set({ status: "cancelled" }).where(eq(subscriptions.tenantId, tenantId)),
+      );
+      const err = await rejection(
+        loadRequestContext(t.appDb, await session(ownerUserId, tenantId), meta, { cache: new ContextCache() }),
+      );
+      expect((err as ForbiddenError).code).toBe("SUBSCRIPTION_INACTIVE");
+    });
+
+    it("updateTenantStatus validates input and the tenant must exist (default cache path)", async () => {
+      const { tenantId, ownerUserId } = await prov();
+      expect(await rejection(updateTenantStatus(t.appDb, newId(), "suspended"))).toBeInstanceOf(NotFoundError);
+      expect(
+        await rejection(updateTenantStatus(t.appDb, tenantId, "bogus" as unknown as "active")),
+      ).toBeInstanceOf(ValidationError);
+      const token = await session(ownerUserId, tenantId);
+      await loadRequestContext(t.appDb, token, meta); // default cache
+      await updateTenantStatus(t.appDb, tenantId, "suspended"); // default cache
+      const err = await rejection(loadRequestContext(t.appDb, token, meta));
+      expect((err as ForbiddenError).code).toBe("TENANT_INACTIVE");
     });
 
     it("expired subscription is blocked (after invalidation) with SUBSCRIPTION_INACTIVE", async () => {
@@ -260,6 +311,54 @@ describe("loadRequestContext", () => {
       expect([...(await loadRequestContext(t.appDb, token, meta, { cache })).permissions.keys()]).toEqual([
         "core.dashboard.read",
       ]);
+    });
+
+    it("an invalidation racing a load prevents the stale bundle from being cached", async () => {
+      const { tenantId, ownerUserId } = await prov();
+      class RacyCache extends ContextCache {
+        override set(...args: Parameters<ContextCache["set"]>): void {
+          this.invalidateTenant(tenantId); // lands between the DB read and the cache write
+          super.set(...args);
+        }
+      }
+      const cache = new RacyCache();
+      await loadRequestContext(t.appDb, await session(ownerUserId, tenantId), meta, { cache });
+      expect(cache.size).toBe(0);
+    });
+
+    it("callers cannot poison the cache by mutating the returned context", async () => {
+      const { tenantId, ownerUserId } = await prov();
+      const token = await session(ownerUserId, tenantId);
+      const cache = new ContextCache();
+      const c1 = await loadRequestContext(t.appDb, token, meta, { cache });
+      (c1.permissions as Map<string, string>).set("core.tenant.manage", "own");
+      (c1.permissions as Map<string, string>).delete("core.user.read");
+      (c1.enabledModules as Set<string>).add("payroll");
+      const c2 = await loadRequestContext(t.appDb, token, meta, { cache });
+      expect(c2.permissions.get("core.tenant.manage")).toBe("all");
+      expect(c2.permissions.has("core.user.read")).toBe(true);
+      expect(c2.enabledModules.has("payroll")).toBe(false);
+    });
+
+    it("entries are capped and expired entries are swept", async () => {
+      const bundle = { permissions: new Map(), enabledModules: new Set<string>(), subscriptionStatus: "trial" };
+      let now = 0;
+      const cache = new ContextCache(() => now, 3);
+      for (const k of ["a", "b", "c"]) cache.set(k, "t", bundle, cache.epoch);
+      cache.set("d", "t", bundle, cache.epoch);
+      expect(cache.size).toBe(3);
+      expect(cache.get("a", "t")).toBeUndefined(); // oldest evicted
+      now = CONTEXT_CACHE_TTL_MS;
+      cache.set("e", "t", bundle, cache.epoch);
+      expect(cache.size).toBe(1); // expired swept
+    });
+
+    it("a cached entry is a miss for a different tenant id", () => {
+      const bundle = { permissions: new Map(), enabledModules: new Set<string>(), subscriptionStatus: "trial" };
+      const cache = new ContextCache();
+      cache.set("m", "t1", bundle, cache.epoch);
+      expect(cache.get("m", "t1")).toBeDefined();
+      expect(cache.get("m", "t2")).toBeUndefined();
     });
 
     it("TTL is at most 60 s", () => {

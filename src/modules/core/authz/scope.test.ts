@@ -3,6 +3,7 @@ import { PgDialect, pgTable, uuid } from "drizzle-orm/pg-core";
 import type { SQL } from "drizzle-orm";
 import type { RequestContext, Scope } from "../tenancy/context";
 import { widestScope } from "./scope";
+import { effectiveModules } from "./permissions";
 import { scopeFilterFor } from "./repo/scopeFilter";
 
 const scopes: Scope[] = ["own", "department", "branch", "all"];
@@ -76,5 +77,30 @@ describe("scopeFilterFor", () => {
   });
   it("permission not held matches nothing", () => {
     expect(render(scopeFilterFor(ctx(undefined), "x.y.z", cols))!.sql).toBe("false");
+  });
+});
+
+describe("effectiveModules", () => {
+  const deps = new Map<string, string[]>([
+    ["core", []],
+    ["hrm", ["core"]],
+    ["payroll", ["hrm"]],
+    ["loop_a", ["loop_b"]],
+    ["loop_b", ["loop_a"]],
+    ["orphan", ["ghost"]],
+  ]);
+  it("always includes core", () => {
+    expect([...effectiveModules([], deps)]).toEqual(["core"]);
+  });
+  it("drops modules whose dependency is missing, transitively", () => {
+    expect([...effectiveModules(["hrm", "payroll"], deps)].sort()).toEqual(["core", "hrm", "payroll"]);
+    expect([...effectiveModules(["payroll"], deps)]).toEqual(["core"]);
+  });
+  it("a dependency cycle terminates and yields neither module unless both are enabled", () => {
+    expect([...effectiveModules(["loop_a"], deps)]).toEqual(["core"]);
+    expect([...effectiveModules(["loop_a", "loop_b"], deps)].sort()).toEqual(["core", "loop_a", "loop_b"]);
+  });
+  it("an unknown dependency makes the module not enabled", () => {
+    expect([...effectiveModules(["orphan"], deps)]).toEqual(["core"]);
   });
 });

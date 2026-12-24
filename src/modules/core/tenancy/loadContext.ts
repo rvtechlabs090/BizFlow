@@ -48,19 +48,19 @@ export async function loadRequestContext(
   if (m.tenantStatus !== "active") throw new ForbiddenError("TENANT_INACTIVE", "Business is not active");
   if (m.status !== "active") throw new ForbiddenError("NO_MEMBERSHIP", "No access to this business");
 
-  let bundle = cache.get(m.membershipId);
+  let bundle = cache.get(m.membershipId, tenantId);
   if (!bundle) {
+    const epoch = cache.epoch;
     bundle = await withTenant(
       tenantId,
       async (tx): Promise<ContextBundle> => {
         const member = await findMembershipEmployeeId(tx, m.membershipId);
         if (!member) throw new ForbiddenError("NO_MEMBERSHIP", "No access to this business");
-        const [grants, enabled, deps, subscriptionStatus] = await Promise.all([
-          listMembershipGrants(tx, m.membershipId),
-          listEnabledModuleCodes(tx),
-          listModuleDependencies(tx),
-          findLatestSubscriptionStatus(tx),
-        ]);
+        // Sequential: one transaction client cannot run concurrent queries.
+        const grants = await listMembershipGrants(tx, m.membershipId);
+        const enabled = await listEnabledModuleCodes(tx);
+        const deps = await listModuleDependencies(tx);
+        const subscriptionStatus = await findLatestSubscriptionStatus(tx);
         return {
           employeeId: member.employeeId,
           permissions: mergePermissions(grants),
@@ -70,7 +70,7 @@ export async function loadRequestContext(
       },
       db,
     );
-    cache.set(m.membershipId, tenantId, bundle);
+    cache.set(m.membershipId, tenantId, bundle, epoch);
   }
   if (!bundle.subscriptionStatus || !LIVE_SUBSCRIPTION.has(bundle.subscriptionStatus)) {
     throw new ForbiddenError("SUBSCRIPTION_INACTIVE", "Subscription is not active");
@@ -81,8 +81,9 @@ export async function loadRequestContext(
     tenantId,
     membershipId: m.membershipId,
     employeeId: bundle.employeeId,
-    permissions: bundle.permissions,
-    enabledModules: bundle.enabledModules,
+    // Per-request copies: callers (even via casts) cannot mutate the cached bundle.
+    permissions: new Map(bundle.permissions),
+    enabledModules: new Set(bundle.enabledModules),
     actingAsSupport: false,
     requestId: meta.requestId,
     ip: meta.ip,
