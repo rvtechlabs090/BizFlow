@@ -7,21 +7,23 @@ const esc = (s: string) =>
 
 const oneLine = (s: string) => s.replace(/[\r\n]+/g, " ").trim();
 
-function build(subject: string, name: string, lines: string[], url?: string, cta?: string): Body {
-  const n = oneLine(name);
-  const text = [`Hi ${n},`, "", ...lines, ...(url ? ["", url] : []), "", "BizOS"].join("\n");
+function build(subject: string, name: string | null, lines: string[], url?: string, cta?: string): Body {
+  const n = name === null ? null : oneLine(name);
+  const greet = n === null ? "Hello," : `Hi ${n},`;
+  const text = [greet, "", ...lines, ...(url ? ["", url] : []), "", "BizOS"].join("\n");
   const html =
-    `<p>Hi ${esc(n)},</p>` +
+    `<p>${n === null ? "Hello," : `Hi ${esc(n)},`}</p>` +
     lines.map((l) => `<p>${esc(l)}</p>`).join("") +
     (url ? `<p><a href="${esc(url)}">${esc(cta ?? url)}</a></p>` : "") +
     "<p>BizOS</p>";
   return { subject, text, html };
 }
 
-export function verificationEmail(name: string, url: string): Body {
+/** Generic greeting: the recipient may not be the person who typed the name at registration. */
+export function verificationEmail(_name: string, url: string): Body {
   return build(
     "Verify your BizOS email address",
-    name,
+    null,
     ["Welcome to BizOS. Confirm your email address to finish setting up your account (link valid for 24 hours):"],
     url,
     "Verify email",

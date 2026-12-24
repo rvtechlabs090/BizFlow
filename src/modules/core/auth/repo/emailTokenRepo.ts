@@ -116,3 +116,27 @@ export async function revokeUserSessions(ex: Executor, userId: string, now: Date
     .set({ revokedAt: now })
     .where(and(eq(sessions.userId, userId), isNull(sessions.revokedAt)));
 }
+
+/** Row lock on the user to serialize concurrent token issuance. */
+export async function lockUser(ex: Executor, id: string) {
+  const [u] = await ex.select().from(users).where(eq(users.id, id)).for("update");
+  return u ?? null;
+}
+
+/**
+ * Re-registration of a still-unverified account: replaces name/password hash. Returns null when the
+ * account is verified (never modified by registration) or gone.
+ */
+export async function resetUnverifiedUser(
+  ex: Executor,
+  email: string,
+  fields: { name: string; passwordHash: string },
+  now: Date,
+): Promise<{ id: string } | null> {
+  const [r] = await ex
+    .update(users)
+    .set({ ...fields, failedLogins: 0, lockedUntil: null, updatedAt: now })
+    .where(and(eq(users.email, email), isNull(users.emailVerifiedAt)))
+    .returning({ id: users.id });
+  return r ?? null;
+}

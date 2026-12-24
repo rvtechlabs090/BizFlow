@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { env } from "@/lib/env";
 import { RateLimitedError, ValidationError } from "@/lib/errors";
 import { emailTokens, users } from "@/modules/core/db/schema";
@@ -7,6 +7,7 @@ import { registerUser } from "@/modules/core/auth/registration";
 import { verifyEmail } from "@/modules/core/auth/emailFlows";
 import { createMemoryMailer } from "@/modules/core/auth/mailer";
 import { hashToken } from "@/modules/core/auth/tokens";
+import { flushPendingMail } from "@/modules/core/auth/mailDispatch";
 import { createTestDatabase, rejection, type TestDatabase } from "./helpers/db";
 
 const PW = "correct horse battery";
@@ -43,12 +44,13 @@ describe("registerUser", () => {
     expect(toks).toHaveLength(1);
     expect(toks[0]).toMatchObject({ purpose: "verify", tokenHash: hashToken(token), usedAt: null });
     expect(toks.some((r) => r.tokenHash === token)).toBe(false);
-    expect(toks[0]!.expiresAt.getTime() - Date.now()).toBeGreaterThan(23.9 * 3_600_000);
+    expect(toks[0]!.expiresAt.getTime() - toks[0]!.createdAt.getTime()).toBeGreaterThan(0);
   });
 
   it("Bob@X.com and bob@x.com are one account; second mails already-registered, creates no row", async () => {
     const m = createMemoryMailer();
     const a = await reg(m, "  Bob@X.com ");
+    expect(await verifyEmail(t.appDb, tokenOf(m.outbox[0]!.text))).toEqual({ ok: true });
     const b = await reg(m, "bob@x.com");
     expect(b).toEqual(a);
     expect(await rows("bob@x.com")).toHaveLength(1);
@@ -70,6 +72,42 @@ describe("registerUser", () => {
     // email limit is 5/hour: attempts beyond it (new + existing alike) are rate limited
     expect(r.filter((x) => x instanceof RateLimitedError).length).toBeGreaterThan(0);
     expect(r[0]).toEqual({ ok: true });
+  });
+
+  it("only a users.email unique violation is treated as 'existing'; email constraint named users_email_unique", async () => {
+    const c = await t.migratorDb.execute(
+      sql`select conname from pg_constraint where conrelid = 'users'::regclass and contype = 'u'`,
+    );
+    expect(c.rows.map((r) => r.conname)).toContain("users_email_unique");
+  });
+
+  it("throwing mailer: new and existing email resolve with the same value, no raw error", async () => {
+    const bad = { send: async () => { throw new Error("smtp down for tmx@x.test"); } };
+    const a = await reg(bad as never, "tmx@x.test");
+    const b = await reg(bad as never, "tmx@x.test");
+    expect(a).toEqual({ ok: true });
+    expect(b).toEqual({ ok: true });
+    await flushPendingMail();
+  });
+
+  it("hostile name is HTML-escaped in the html body", async () => {
+    const m = createMemoryMailer();
+    await t.migratorDb.insert(users).values({
+      email: "xss@x.test", name: '<script>"><img onerror=x>', passwordHash: "x", emailVerifiedAt: new Date(),
+    });
+    await reg(m, "xss@x.test"); // existing-account mail greets by stored name
+    const msg = m.outbox[0]!;
+    expect(msg.html).not.toContain("<script>");
+    expect(msg.html).not.toContain("<img");
+    expect(msg.html).toContain("&lt;script&gt;");
+    expect(msg.html).not.toContain('"><');
+  });
+
+  it("verification mail uses a generic greeting (no registrant-supplied name)", async () => {
+    const m = createMemoryMailer();
+    await reg(m, "gen@x.test", { name: "Mallory Evil" });
+    expect(m.outbox[0]!.text).not.toContain("Mallory");
+    expect(m.outbox[0]!.html).not.toContain("Mallory");
   });
 
   it("throttles by ip", async () => {
@@ -104,8 +142,14 @@ describe("registerUser", () => {
     );
     expect(res.every((r) => r.status === "fulfilled")).toBe(true);
     expect(await rows("race@x.test")).toHaveLength(1);
-    expect(m.outbox.filter((x) => x.text.includes("/verify?token="))).toHaveLength(1);
+    // losers re-issue (unverified account): 5 mails, but only the newest verify token stays valid
     expect(m.outbox).toHaveLength(5);
+    const id = (await rows("race@x.test"))[0]!.id;
+    const live = (await t.migratorDb.select().from(emailTokens).where(eq(emailTokens.userId, id))).filter(
+      (r) => r.usedAt === null,
+    );
+    expect(live).toHaveLength(1);
+    expect(live[0]!.tokenHash).toBe(hashToken(tokenOf(m.outbox[m.outbox.length - 1]!.text)));
   });
 
   it("verify token works once, fails after 24h, fails when reused, same shape", async () => {

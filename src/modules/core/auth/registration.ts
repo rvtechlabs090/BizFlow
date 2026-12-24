@@ -1,5 +1,4 @@
 import { env } from "@/lib/env";
-import { logger } from "@/lib/logger";
 import type { Db } from "../db/client";
 import { hashPassword, validatePasswordPolicy } from "./password";
 import { generateToken } from "./tokens";
@@ -12,7 +11,15 @@ import {
   passwordPolicyMessage,
   registerSchema,
 } from "./validation";
-import { findUserByEmail, insertEmailToken, insertUser } from "./repo/emailTokenRepo";
+import { sendDetached } from "./mailDispatch";
+import {
+  findUserByEmail,
+  insertEmailToken,
+  insertUser,
+  invalidateUnusedTokens,
+  resetUnverifiedUser,
+  revokeUserSessions,
+} from "./repo/emailTokenRepo";
 
 export const VERIFY_TTL_MS = 24 * 3_600_000;
 export const REGISTER_LIMITS = {
@@ -20,9 +27,16 @@ export const REGISTER_LIMITS = {
   email: { max: 5, windowSec: 3600 } satisfies ThrottleLimit,
 };
 
-function isUniqueViolation(err: unknown): boolean {
-  const e = err as { code?: unknown; cause?: { code?: unknown } } | undefined;
-  return (e?.cause?.code ?? e?.code) === "23505";
+const USERS_EMAIL_UNIQUE = "users_email_unique";
+
+/** True only for a unique violation on the users.email constraint; other violations must surface. */
+function isEmailUniqueViolation(err: unknown): boolean {
+  const e = err as
+    | { code?: unknown; constraint?: unknown; cause?: { code?: unknown; constraint?: unknown } }
+    | undefined;
+  const code = e?.cause?.code ?? e?.code;
+  const constraint = e?.cause?.constraint ?? e?.constraint;
+  return code === "23505" && constraint === USERS_EMAIL_UNIQUE;
 }
 
 const url = (path: string, token?: string) =>
@@ -31,6 +45,11 @@ const url = (path: string, token?: string) =>
 /**
  * Always resolves `{ ok: true }` for syntactically valid input, whether or not the email exists.
  * Invalid input (including weak passwords) throws ValidationError before any account lookup.
+ *
+ * Existing UNVERIFIED account: password/name are replaced, older verify tokens invalidated, sessions
+ * revoked and a fresh verification mail sent (defeats pre-registration hijack and dead ends).
+ * Existing VERIFIED account: never modified; an "already registered" mail is sent instead.
+ * Mail is sent detached so response time does not depend on the path taken.
  */
 export async function registerUser(
   db: Db,
@@ -38,46 +57,55 @@ export async function registerUser(
   input: { name: string; email: string; password: string; ip: string },
   now: () => Date = () => new Date(),
 ): Promise<{ ok: true }> {
+  const at = now();
+  const clock = () => at;
   const data = parseOrThrow(registerSchema, input);
   const policy = validatePasswordPolicy(data.password, { email: data.email, name: data.name });
   if (!policy.ok) throw fieldValidationError({ password: passwordPolicyMessage(policy.reason) });
 
-  await checkThrottle(db, `register:ip:${input.ip}`, REGISTER_LIMITS.ip, now);
-  await checkThrottle(db, `register:email:${data.email}`, REGISTER_LIMITS.email, now);
+  await checkThrottle(db, `register:ip:${input.ip}`, REGISTER_LIMITS.ip, clock);
+  await checkThrottle(db, `register:email:${data.email}`, REGISTER_LIMITS.email, clock);
 
-  // Hashed in both paths so response time does not reveal whether the email exists.
+  // Hashed in every path so response time does not reveal whether the email exists.
   const passwordHash = await hashPassword(data.password);
+  const expiresAt = new Date(at.getTime() + VERIFY_TTL_MS);
 
-  const { token, hash } = generateToken();
-  let created: { id: string } | null = null;
+  const issue = async (tx: Parameters<Parameters<Db["transaction"]>[0]>[0], userId: string) => {
+    const { token, hash } = generateToken();
+    await insertEmailToken(tx, { userId, purpose: "verify", tokenHash: hash, expiresAt });
+    return token;
+  };
+
+  let verifyToken: string | null = null;
   try {
-    created = await db.transaction(async (tx) => {
+    verifyToken = await db.transaction(async (tx) => {
       const u = await insertUser(tx, { email: data.email, name: data.name, passwordHash });
-      await insertEmailToken(tx, {
-        userId: u.id,
-        purpose: "verify",
-        tokenHash: hash,
-        expiresAt: new Date(now().getTime() + VERIFY_TTL_MS),
-      });
-      return u;
+      return issue(tx, u.id);
     });
   } catch (err) {
-    if (!isUniqueViolation(err)) throw err;
+    if (!isEmailUniqueViolation(err)) throw err;
+    verifyToken = await db.transaction(async (tx) => {
+      const u = await resetUnverifiedUser(tx, data.email, { name: data.name, passwordHash }, at);
+      if (!u) return null;
+      await invalidateUnusedTokens(tx, u.id, "verify", at);
+      await revokeUserSessions(tx, u.id, at);
+      return issue(tx, u.id);
+    });
   }
 
-  try {
-    if (created) {
-      await mailer.send({ to: data.email, ...verificationEmail(data.name, url("/verify", token)) });
-    } else {
-      const existing = await findUserByEmail(db, data.email);
-      await mailer.send({
-        to: data.email,
-        ...existingAccountEmail(existing?.name ?? data.name, url("/login")),
-      });
-    }
-  } catch (err) {
-    // Mail failure must not change the response (no enumeration via errors).
-    logger.error("registration mail failed", { err });
+  if (verifyToken) {
+    sendDetached(
+      mailer,
+      { to: data.email, ...verificationEmail(data.name, url("/verify", verifyToken)) },
+      "verify",
+    );
+  } else {
+    const existing = await findUserByEmail(db, data.email);
+    sendDetached(
+      mailer,
+      { to: data.email, ...existingAccountEmail(existing?.name ?? data.name, url("/login")) },
+      "existing-account",
+    );
   }
   return { ok: true };
 }

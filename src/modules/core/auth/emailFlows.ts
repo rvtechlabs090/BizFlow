@@ -1,10 +1,10 @@
 import { env } from "@/lib/env";
-import { logger } from "@/lib/logger";
 import type { Db } from "../db/client";
 import { hashPassword, validatePasswordPolicy } from "./password";
 import { generateToken, hashToken } from "./tokens";
 import { checkThrottle, type ThrottleLimit } from "./throttle";
 import type { Mailer } from "./mailer";
+import { sendDetached } from "./mailDispatch";
 import { passwordChangedEmail, passwordResetEmail } from "./mailTemplates";
 import {
   emailSchema,
@@ -19,6 +19,7 @@ import {
   findUserById,
   insertEmailToken,
   invalidateUnusedTokens,
+  lockUser,
   markEmailVerified,
   peekToken,
   revokeUserSessions,
@@ -44,12 +45,21 @@ export async function verifyEmail(
   return db.transaction(async (tx) => {
     const t = await consumeToken(tx, hashToken(token), "verify", at);
     if (!t) return FAIL();
+    const u = await findUserById(tx, t.userId);
+    if (!u || u.status !== "active") return FAIL();
     await markEmailVerified(tx, t.userId, at);
     return { ok: true };
   });
 }
 
-/** Always resolves identically; throttle errors do not depend on whether the account exists. */
+/**
+ * Always resolves identically; throttle errors do not depend on whether the account exists.
+ * The mail is sent detached (no SMTP wait). Residual timing difference: the known-user path does
+ * a DB transaction (token write) that the no-op paths skip.
+ *
+ * Throttle trade-off: the per-email limit lets anyone exhaust a victim's reset quota for an hour
+ * (they can still use an already-delivered link). Accepted to bound mail bombing.
+ */
 export async function requestPasswordReset(
   db: Db,
   mailer: Mailer,
@@ -57,47 +67,50 @@ export async function requestPasswordReset(
   ip: string,
   now: () => Date = () => new Date(),
 ): Promise<void> {
+  const at = now();
+  const clock = () => at;
   const parsed = emailSchema.safeParse(email);
   // Malformed input answers like unknown input (no oracle), but still burns the ip throttle.
-  await checkThrottle(db, `reset:ip:${ip}`, RESET_LIMITS.ip, now);
+  await checkThrottle(db, `reset:ip:${ip}`, RESET_LIMITS.ip, clock);
   if (!parsed.success) return;
   const normalized = parsed.data;
-  await checkThrottle(db, `reset:email:${normalized}`, RESET_LIMITS.email, now);
+  await checkThrottle(db, `reset:email:${normalized}`, RESET_LIMITS.email, clock);
 
-  const user = await findUserByEmail(db, normalized);
-  if (!user || user.status !== "active" || !user.emailVerifiedAt) return;
+  const found = await findUserByEmail(db, normalized);
+  if (!found || found.status !== "active" || !found.emailVerifiedAt) return;
 
-  const at = now();
   const { token, hash } = generateToken();
-  await db.transaction(async (tx) => {
-    await invalidateUnusedTokens(tx, user.id, "reset", at);
+  const user = await db.transaction(async (tx) => {
+    // Row lock serializes concurrent requests so "invalidate older, insert newest" is consistent.
+    const u = await lockUser(tx, found.id);
+    if (!u || u.status !== "active" || !u.emailVerifiedAt) return null;
+    await invalidateUnusedTokens(tx, u.id, "reset", at);
     await insertEmailToken(tx, {
-      userId: user.id,
+      userId: u.id,
       purpose: "reset",
       tokenHash: hash,
       expiresAt: new Date(at.getTime() + RESET_TTL_MS),
     });
+    return u;
   });
-  try {
-    const link = `${env.APP_URL.replace(/\/+$/, "")}/reset-password?token=${encodeURIComponent(token)}`;
-    await mailer.send({ to: user.email, ...passwordResetEmail(user.name, link) });
-  } catch (err) {
-    logger.error("reset mail failed", { err });
-  }
+  if (!user) return;
+  const link = `${env.APP_URL.replace(/\/+$/, "")}/reset-password?token=${encodeURIComponent(token)}`;
+  sendDetached(mailer, { to: user.email, ...passwordResetEmail(user.name, link) }, "reset");
 }
 
 /**
  * Invalid/expired/used/wrong-purpose token => `{ ok: false }`. A weak password throws
  * ValidationError BEFORE the token is consumed so the same link can be retried.
- * `mailer` (optional) receives the "password changed" notice.
+ * `opts.mailer` receives the "password changed" notice (sent detached).
  */
 export async function resetPassword(
   db: Db,
   token: string,
   newPassword: string,
-  now: () => Date = () => new Date(),
-  mailer?: Mailer,
+  opts: { mailer: Mailer; now?: () => Date },
 ): Promise<{ ok: boolean }> {
+  const { mailer } = opts;
+  const now = opts.now ?? (() => new Date());
   const parsed = resetPasswordSchema.safeParse({ token, password: newPassword });
   if (!parsed.success) {
     const f = toFieldErrors(parsed.error);
@@ -110,7 +123,7 @@ export async function resetPassword(
   const peek = await peekToken(db, tokenHash, "reset", at);
   if (!peek) return FAIL();
   const user = await findUserById(db, peek.userId);
-  if (!user) return FAIL();
+  if (!user || user.status !== "active") return FAIL();
 
   const policy = validatePasswordPolicy(newPassword, { email: user.email, name: user.name });
   if (!policy.ok) throw fieldValidationError({ password: passwordPolicyMessage(policy.reason) });
@@ -125,12 +138,6 @@ export async function resetPassword(
   });
   if (!done) return FAIL();
 
-  if (mailer) {
-    try {
-      await mailer.send({ to: user.email, ...passwordChangedEmail(user.name) });
-    } catch (err) {
-      logger.error("password changed mail failed", { err });
-    }
-  }
+  sendDetached(mailer, { to: user.email, ...passwordChangedEmail(user.name) }, "password-changed");
   return { ok: true };
 }
