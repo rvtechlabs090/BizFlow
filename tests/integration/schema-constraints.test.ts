@@ -50,43 +50,35 @@ describe("schema constraints", () => {
       .insert(users)
       .values({ id: userA, email: "owner@a.test", name: "Owner A" });
     await db.insert(modules).values({ code: "core", name: "Core" });
-    await db
-      .insert(permissions)
-      .values({
-        code: "core.role.manage",
-        moduleCode: "core",
-        description: "Manage roles",
-        supportsScope: false,
-      });
+    await db.insert(permissions).values({
+      code: "core.role.manage",
+      moduleCode: "core",
+      description: "Manage roles",
+      supportsScope: false,
+    });
     await asTenant(db, tenantA, (tx) =>
-      tx
-        .insert(roles)
-        .values({
-          id: roleA,
-          tenantId: tenantA,
-          key: "owner",
-          name: "Owner",
-          isSystem: true,
-        }),
+      tx.insert(roles).values({
+        id: roleA,
+        tenantId: tenantA,
+        key: "owner",
+        name: "Owner",
+        isSystem: true,
+      }),
     );
     await asTenant(db, tenantB, async (tx) => {
-      await tx
-        .insert(roles)
-        .values({
-          id: roleB,
-          tenantId: tenantB,
-          key: "owner",
-          name: "Owner",
-          isSystem: true,
-        });
-      await tx
-        .insert(memberships)
-        .values({
-          id: membershipB,
-          tenantId: tenantB,
-          userId: userA,
-          status: "active",
-        });
+      await tx.insert(roles).values({
+        id: roleB,
+        tenantId: tenantB,
+        key: "owner",
+        name: "Owner",
+        isSystem: true,
+      });
+      await tx.insert(memberships).values({
+        id: membershipB,
+        tenantId: tenantB,
+        userId: userA,
+        status: "active",
+      });
     });
   });
   afterAll(async () => {
@@ -96,14 +88,12 @@ describe("schema constraints", () => {
   describe("audit_logs is insert-only for bizos_app", () => {
     beforeAll(async () => {
       await asTenant(t.appDb, tenantA, (tx) =>
-        tx
-          .insert(auditLogs)
-          .values({
-            tenantId: tenantA,
-            actorUserId: userA,
-            action: "test.seed",
-            entityType: "test",
-          }),
+        tx.insert(auditLogs).values({
+          tenantId: tenantA,
+          actorUserId: userA,
+          action: "test.seed",
+          entityType: "test",
+        }),
       );
     });
 
@@ -168,14 +158,12 @@ describe("schema constraints", () => {
   it("role_permissions cannot reference another tenant's role (composite FK)", async () => {
     const err = await rejection(
       asTenant(t.migratorDb, tenantB, (tx) =>
-        tx
-          .insert(rolePermissions)
-          .values({
-            tenantId: tenantB,
-            roleId: roleA,
-            permissionCode: "core.role.manage",
-            scope: "all",
-          }),
+        tx.insert(rolePermissions).values({
+          tenantId: tenantB,
+          roleId: roleA,
+          permissionCode: "core.role.manage",
+          scope: "all",
+        }),
       ),
     );
     expect(pgCode(err)).toBe(FK_VIOLATION);
@@ -183,28 +171,24 @@ describe("schema constraints", () => {
 
   it("role_permissions accepts its own tenant's role", async () => {
     await asTenant(t.migratorDb, tenantB, (tx) =>
-      tx
-        .insert(rolePermissions)
-        .values({
-          tenantId: tenantB,
-          roleId: roleB,
-          permissionCode: "core.role.manage",
-          scope: "all",
-        }),
+      tx.insert(rolePermissions).values({
+        tenantId: tenantB,
+        roleId: roleB,
+        permissionCode: "core.role.manage",
+        scope: "all",
+      }),
     );
   });
 
   it("role_permissions rejects an unknown permission code", async () => {
     const err = await rejection(
       asTenant(t.migratorDb, tenantA, (tx) =>
-        tx
-          .insert(rolePermissions)
-          .values({
-            tenantId: tenantA,
-            roleId: roleA,
-            permissionCode: "core.nope.nope",
-            scope: "all",
-          }),
+        tx.insert(rolePermissions).values({
+          tenantId: tenantA,
+          roleId: roleA,
+          permissionCode: "core.nope.nope",
+          scope: "all",
+        }),
       ),
     );
     expect(pgCode(err)).toBe(FK_VIOLATION);
@@ -223,16 +207,32 @@ describe("schema constraints", () => {
   it("membership_roles cannot pair a membership with another tenant's role", async () => {
     const err = await rejection(
       asTenant(t.migratorDb, tenantB, (tx) =>
-        tx
-          .insert(membershipRoles)
-          .values({
-            tenantId: tenantB,
-            membershipId: membershipB,
-            roleId: roleA,
-          }),
+        tx.insert(membershipRoles).values({
+          tenantId: tenantB,
+          membershipId: membershipB,
+          roleId: roleA,
+        }),
       ),
     );
     expect(pgCode(err)).toBe(FK_VIOLATION);
+  });
+
+  it("membership_roles accepts its own tenant's membership and role (positive control)", async () => {
+    await asTenant(t.migratorDb, tenantB, (tx) =>
+      tx
+        .insert(membershipRoles)
+        .values({
+          tenantId: tenantB,
+          membershipId: membershipB,
+          roleId: roleB,
+        }),
+    );
+    const rows = await asTenant(t.migratorDb, tenantB, (tx) =>
+      tx.select().from(membershipRoles),
+    );
+    expect(rows.map((r) => [r.membershipId, r.roleId])).toEqual([
+      [membershipB, roleB],
+    ]);
   });
 
   it("users.email is unique case-insensitively", async () => {
@@ -259,14 +259,12 @@ describe("schema constraints", () => {
   });
 
   it("email_tokens.purpose accepts verify/reset only", async () => {
-    await t.migratorDb
-      .insert(emailTokens)
-      .values({
-        userId: userA,
-        purpose: "verify",
-        tokenHash: "h-verify",
-        expiresAt: new Date(Date.now() + 86_400_000),
-      });
+    await t.migratorDb.insert(emailTokens).values({
+      userId: userA,
+      purpose: "verify",
+      tokenHash: "h-verify",
+      expiresAt: new Date(Date.now() + 86_400_000),
+    });
     const err = await rejection(
       t.migratorDb
         .execute(sql`insert into email_tokens (id, user_id, purpose, token_hash, expires_at)

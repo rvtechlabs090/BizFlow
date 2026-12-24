@@ -25,6 +25,7 @@ jobs:
     env:
       DATABASE_URL: postgres://bizos_app:bizos_app@localhost:5433/bizos
       DATABASE_MIGRATOR_URL: postgres://bizos_migrator:bizos_migrator@localhost:5433/bizos
+      DATABASE_ADMIN_URL: postgres://postgres:postgres@localhost:5433/postgres
       APP_URL: http://localhost:3000
       SESSION_PEPPER: ci-session-pepper-ci-session-pepper-00
       DATA_ENCRYPTION_KEY: ci-data-key-ci-data-key-ci-data-key-00

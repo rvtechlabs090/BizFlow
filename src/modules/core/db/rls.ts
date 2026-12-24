@@ -1,8 +1,15 @@
 // Row-Level Security for tenant-owned tables [03 §3].
 //
-// Every table with a `tenant_id` column must be listed in `rlsTables` and get `enableTenantRls`
-// in a journaled migration (`drizzle-kit generate --custom --name=<x>_rls`). The integration test
-// tests/integration/rls-coverage.test.ts and `npm run db:rls-check` enforce both.
+// IMPORTANT - where RLS lives:
+// - RLS, policies, grants and definer functions live ONLY in hand-written, journaled SQL migrations
+//   (created with `npx drizzle-kit generate --custom --name=<name>`). They are NOT in the Drizzle
+//   schema or snapshot, so drizzle-kit does not know about them.
+// - Never run `drizzle-kit push`: it diffs against the snapshot and would neither create nor keep
+//   these objects. Always apply migrations with `npm run db:migrate`.
+// - Every migration that adds a table with a `tenant_id` column must also add the table to
+//   `rlsTables` and include `enableTenantRls(<table>)` output (`npx tsx scripts/print-rls-sql.ts
+//   <table>`). tests/integration/rls-coverage.test.ts and `npm run db:rls-check` (both via
+//   findRlsProblems) fail otherwise.
 import { sql } from "drizzle-orm";
 import type { Db } from "./client";
 
@@ -37,9 +44,25 @@ export function enableTenantRls(table: string): string {
   ].join("--> statement-breakpoint\n");
 }
 
+/** How PostgreSQL 16 deparses TENANT_EXPR in pg_policies / pg_get_expr. */
+export const TENANT_EXPR_DEPARSED =
+  "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)";
+
+const CMD_NAMES: Record<string, string> = {
+  "*": "ALL",
+  r: "SELECT",
+  a: "INSERT",
+  w: "UPDATE",
+  d: "DELETE",
+};
+
 /**
- * Returns human-readable problems (empty = OK): tenant_id tables in `public` lacking RLS, FORCE
- * or the tenant_isolation policy; and tables in `rlsTables` that do not exist or lack tenant_id.
+ * Returns human-readable problems (empty = OK). Single source of truth for the RLS guard, used by
+ * the coverage test and `npm run db:rls-check`. Checks, for every `public` table with tenant_id:
+ * RLS enabled and forced; a `tenant_isolation` policy that is PERMISSIVE, FOR ALL, TO PUBLIC, with
+ * the standard expression as both USING and WITH CHECK; listed in `rlsTables`. Also flags
+ * `rlsTables` entries without such a table, and any other permissive policy (on any public table)
+ * reaching bizos_app directly, through PUBLIC, or through a role bizos_app is a member of.
  */
 export async function findRlsProblems(db: Db): Promise<string[]> {
   const r = await db.execute<{
@@ -47,13 +70,24 @@ export async function findRlsProblems(db: Db): Promise<string[]> {
     relrowsecurity: boolean;
     relforcerowsecurity: boolean;
     has_policy: boolean;
+    polcmd: string | null;
+    polpermissive: boolean | null;
+    roles: string[] | null;
+    qual: string | null;
+    with_check: string | null;
   }>(sql`
     select c.relname, c.relrowsecurity, c.relforcerowsecurity,
-      exists (select 1 from pg_policies p
-              where p.schemaname = 'public' and p.tablename = c.relname
-                and p.policyname = 'tenant_isolation') as has_policy
+      p.oid is not null as has_policy,
+      p.polcmd::text as polcmd,
+      p.polpermissive,
+      (select array_agg(case when x.r = 0 then 'public' else pg_get_userbyid(x.r)::text end
+                        order by 1)
+         from unnest(p.polroles) as x(r))::text[] as roles,
+      pg_get_expr(p.polqual, p.polrelid) as qual,
+      pg_get_expr(p.polwithcheck, p.polrelid) as with_check
     from pg_class c
     join pg_namespace n on n.oid = c.relnamespace
+    left join pg_policy p on p.polrelid = c.oid and p.polname = 'tenant_isolation'
     where n.nspname = 'public' and c.relkind in ('r', 'p')
       and exists (select 1 from pg_attribute a
                   where a.attrelid = c.oid and a.attname = 'tenant_id'
@@ -63,15 +97,43 @@ export async function findRlsProblems(db: Db): Promise<string[]> {
   const problems: string[] = [];
   const found = new Set<string>();
   for (const row of r.rows) {
-    found.add(row.relname);
+    const t = row.relname;
+    found.add(t);
     if (!row.relrowsecurity)
-      problems.push(`${row.relname}: row level security not enabled`);
+      problems.push(`${t}: row level security not enabled`);
     if (!row.relforcerowsecurity)
-      problems.push(`${row.relname}: row level security not forced`);
-    if (!row.has_policy)
-      problems.push(`${row.relname}: missing tenant_isolation policy`);
-    if (!(rlsTables as readonly string[]).includes(row.relname))
-      problems.push(`${row.relname}: not listed in rlsTables`);
+      problems.push(`${t}: row level security not forced`);
+    if (!row.has_policy) {
+      problems.push(`${t}: missing tenant_isolation policy`);
+    } else {
+      const cmd = CMD_NAMES[row.polcmd ?? ""] ?? String(row.polcmd);
+      if (cmd !== "ALL")
+        problems.push(
+          `${t}: tenant_isolation must cover ALL commands (has ${cmd})`,
+        );
+      if (!row.polpermissive)
+        problems.push(`${t}: tenant_isolation must be PERMISSIVE`);
+      const roles = row.roles ?? [];
+      if (roles.length !== 1 || roles[0] !== "public") {
+        problems.push(
+          `${t}: tenant_isolation must apply to PUBLIC (has ${roles.join(",")})`,
+        );
+      }
+      if (row.qual !== TENANT_EXPR_DEPARSED) {
+        problems.push(
+          `${t}: tenant_isolation USING expression is not the standard tenant expression`,
+        );
+      }
+      if (row.with_check === null) {
+        problems.push(`${t}: tenant_isolation has no WITH CHECK expression`);
+      } else if (row.with_check !== TENANT_EXPR_DEPARSED) {
+        problems.push(
+          `${t}: tenant_isolation WITH CHECK expression is not the standard tenant expression`,
+        );
+      }
+    }
+    if (!(rlsTables as readonly string[]).includes(t))
+      problems.push(`${t}: not listed in rlsTables`);
   }
   for (const name of rlsTables) {
     if (!found.has(name))
@@ -81,14 +143,28 @@ export async function findRlsProblems(db: Db): Promise<string[]> {
   }
 
   // Permissive policies are OR'ed: any extra one reaching the app role would bypass isolation.
-  const extra = await db.execute<{ tablename: string; policyname: string }>(sql`
-    select tablename, policyname from pg_policies
-    where schemaname = 'public' and policyname <> 'tenant_isolation' and permissive = 'PERMISSIVE'
-      and roles && array['public', 'bizos_app']::name[]
-    order by 1, 2`);
-  for (const p of extra.rows) {
+  // Role 0 in polroles means PUBLIC. tenant_isolation on tenant_id tables is validated above.
+  const extra = await db.execute<{
+    relname: string;
+    polname: string;
+    via: string;
+  }>(sql`
+    select c.relname, p.polname,
+      case when x.r = 0 then 'PUBLIC' else pg_get_userbyid(x.r)::text end as via
+    from pg_policy p
+    join pg_class c on c.oid = p.polrelid
+    join pg_namespace n on n.oid = c.relnamespace
+    cross join lateral unnest(p.polroles) as x(r)
+    where n.nspname = 'public' and p.polpermissive
+      and (x.r = 0 or pg_has_role('bizos_app', x.r, 'member'))
+      and not (p.polname = 'tenant_isolation'
+               and exists (select 1 from pg_attribute a
+                           where a.attrelid = c.oid and a.attname = 'tenant_id'
+                             and a.attnum > 0 and not a.attisdropped))
+    order by 1, 2, 3`);
+  for (const e of extra.rows) {
     problems.push(
-      `${p.tablename}: permissive policy ${p.policyname} applies to bizos_app/PUBLIC`,
+      `${e.relname}: permissive policy ${e.polname} reaches bizos_app (via ${e.via})`,
     );
   }
   return problems;

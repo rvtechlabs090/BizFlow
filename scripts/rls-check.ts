@@ -1,6 +1,8 @@
-// CI/deploy guard: fails (exit 1) if any tenant_id table in the target database lacks RLS, FORCE,
-// or the tenant_isolation policy, if rlsTables drifts from the schema, or if an extra permissive
-// policy reaches bizos_app/PUBLIC. Run against a migrated database:
+// CI/deploy guard, sharing findRlsProblems with tests/integration/rls-coverage.test.ts (single
+// source of truth). Exits 1 if any tenant_id table lacks RLS/FORCE, if its tenant_isolation policy
+// is not PERMISSIVE / FOR ALL / TO PUBLIC with the standard USING and WITH CHECK expression, if
+// rlsTables drifts from the schema, or if another permissive policy reaches bizos_app (directly,
+// via PUBLIC, or via an inherited role). Run against a migrated database:
 //   npm run db:migrate && npm run db:rls-check
 import nextEnv from "@next/env";
 import { logger } from "../src/lib/logger";
