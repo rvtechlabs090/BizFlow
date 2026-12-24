@@ -40,3 +40,16 @@ export {
 export { login, type LoginResult } from "./auth/login";
 export { checkThrottle, type ThrottleLimit } from "./auth/throttle";
 export { normalizeEmail } from "./auth/normalizeEmail";
+export {
+  provisionTenant,
+  createBusiness,
+  type ProvisionInput,
+} from "./tenancy/provisioning";
+export { seedCatalogs } from "./tenancy/seed";
+export {
+  corePermissions,
+  allPermissions,
+  type PermissionDef,
+  type PermissionGrant,
+} from "./authz/catalog";
+export { roleTemplates, type RoleTemplate } from "./authz/roleTemplates";
