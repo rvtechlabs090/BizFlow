@@ -90,7 +90,7 @@ describe("redactForAudit", () => {
 
   it("handles invalid Date, Map, Set, Error and toJSON values", () => {
     expect(redactForAudit(new Date(NaN))).toBeNull();
-    expect(redactForAudit(new Map([["a", { token: "t" }]]))).toEqual([["a", { token: "[redacted]" }]]);
+    expect(redactForAudit(new Map([["a", { token: "t" }]]))).toEqual({ a: { token: "[redacted]" } });
     expect(redactForAudit(new Set([1, 2]))).toEqual([1, 2]);
     const e = Object.assign(new Error("bad"), { secret: "s", code: 7 }) as Error;
     const out = redactForAudit(e) as Record<string, unknown>;
@@ -129,5 +129,40 @@ describe("redactForAudit", () => {
     for (const x of inputs) {
       expect(() => JSON.stringify(redactForAudit(x))).not.toThrow();
     }
+  });
+
+  it("redacts sensitive Map keys (string-key maps behave like objects)", () => {
+    const out1 = JSON.stringify(redactForAudit(new Map([["password", "x-secret"]])));
+    expect(out1).not.toContain("x-secret");
+    expect(redactForAudit(new Map([["Token", "x"]]))).toEqual({ Token: "[redacted]" });
+    expect(redactForAudit({ m: new Map<string, unknown>([["a", 1], ["secret", "s"]]) })).toEqual({
+      m: { a: 1, secret: "[redacted]" },
+    });
+  });
+
+  it("handles Maps with non-string keys, redacting sensitive string keys", () => {
+    const objKey = { id: 1 };
+    const out = redactForAudit(new Map<unknown, unknown>([[objKey, "v"], ["password", "x-secret"]]));
+    expect(out).toEqual([[{ id: 1 }, "v"], ["password", "[redacted]"]]);
+    expect(JSON.stringify(out)).not.toContain("x-secret");
+  });
+
+  it("leaves arrays of pairs and Sets as plain data (not key/value)", () => {
+    expect(redactForAudit([["password", "x"]])).toEqual([["password", "x"]]);
+    expect(redactForAudit(new Set<unknown>([["password", "x"]]))).toEqual([["password", "x"]]);
+  });
+
+  it("survives a throwing getter, a throwing Proxy, deep nesting and toJSON chains", () => {
+    const g = { ok: 1, get bad(): number { throw new Error("nope"); } };
+    expect(redactForAudit(g)).toEqual({ ok: 1, bad: "[unserializable]" });
+    const proxy = new Proxy({}, { ownKeys() { throw new Error("trap"); } });
+    expect(redactForAudit({ p: proxy })).toEqual({ p: "[unserializable]" });
+    let deep: Record<string, unknown> = { leaf: true };
+    for (let i = 0; i < 100; i++) deep = { n: deep };
+    const out = redactForAudit(deep);
+    expect(() => JSON.stringify(out)).not.toThrow();
+    expect(JSON.stringify(out)).toContain("[max-depth]");
+    const chain = (): unknown => ({ toJSON: chain });
+    expect(JSON.stringify(redactForAudit(chain()))).toContain("[max-depth]");
   });
 });

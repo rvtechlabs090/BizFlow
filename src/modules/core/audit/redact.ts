@@ -32,52 +32,83 @@ function setOwn(obj: object, key: string, value: unknown): void {
   });
 }
 
+const MAX_DEPTH = 32;
+const MAX_DEPTH_MARK = "[max-depth]";
+
+function isSensitive(k: string): boolean {
+  return SENSITIVE_KEYS.has(k.toLowerCase());
+}
+
 function walkEntries(
   entries: Iterable<[string, unknown]>,
   ancestors: Set<object>,
+  depth: number,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of entries) {
-    const r = SENSITIVE_KEYS.has(k.toLowerCase()) ? REDACTED : walk(v, ancestors);
+    const r = isSensitive(k) ? REDACTED : walk(v, ancestors, depth + 1);
     if (r !== undefined) setOwn(out, k, r);
   }
   return out;
 }
 
-function walk(value: unknown, ancestors: Set<object>): unknown {
+/** Own enumerable entries; a property whose getter throws yields "[unserializable]" instead of aborting. */
+function safeEntries(value: object): [string, unknown][] {
+  return Object.keys(value).map((k): [string, unknown] => {
+    try {
+      return [k, (value as Record<string, unknown>)[k]];
+    } catch {
+      return [k, UNSERIALIZABLE];
+    }
+  });
+}
+
+function walk(value: unknown, ancestors: Set<object>, depth: number): unknown {
   if (typeof value === "bigint") return value.toString();
   if (typeof value === "function" || typeof value === "symbol") return undefined;
-  if (value instanceof Date) {
-    return Number.isNaN(value.getTime()) ? null : value.toISOString();
-  }
   if (value === null || typeof value !== "object") return value;
+  if (depth > MAX_DEPTH) return MAX_DEPTH_MARK;
   if (ancestors.has(value)) return CIRCULAR;
   ancestors.add(value);
   try {
-    if (Array.isArray(value)) return value.map((v) => walk(v, ancestors) ?? null);
-    if (value instanceof Map) {
-      return [...value.entries()].map(([k, v]) => [walk(k, ancestors) ?? null, walk(v, ancestors) ?? null]);
-    }
-    if (value instanceof Set) return [...value].map((v) => walk(v, ancestors) ?? null);
-    if (value instanceof Error) {
-      const own = Object.entries(value);
-      return walkEntries(
-        [["name", value.name], ["message", value.message], ["stack", value.stack], ...own],
-        ancestors,
-      );
-    }
-    const toJSON = (value as { toJSON?: unknown }).toJSON;
-    if (typeof toJSON === "function") {
-      try {
-        return walk((toJSON as () => unknown).call(value), ancestors);
-      } catch {
-        return UNSERIALIZABLE;
-      }
-    }
-    return walkEntries(Object.entries(value), ancestors);
+    return walkObject(value, ancestors, depth);
+  } catch {
+    // Hostile input (throwing Proxy trap, etc.): an audit write must never abort the transaction.
+    return UNSERIALIZABLE;
   } finally {
     ancestors.delete(value);
   }
+}
+
+function walkObject(value: object, ancestors: Set<object>, depth: number): unknown {
+  const next = depth + 1;
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  }
+  if (Array.isArray(value)) return value.map((v) => walk(v, ancestors, next) ?? null);
+  if (value instanceof Map) {
+    const entries = [...value.entries()];
+    if (entries.every(([k]) => typeof k === "string")) {
+      return walkEntries(entries as [string, unknown][], ancestors, depth);
+    }
+    return entries.map(([k, v]) => [
+      typeof k === "string" && isSensitive(k) ? k : (walk(k, ancestors, next) ?? null),
+      typeof k === "string" && isSensitive(k) ? REDACTED : (walk(v, ancestors, next) ?? null),
+    ]);
+  }
+  if (value instanceof Set) return [...value].map((v) => walk(v, ancestors, next) ?? null);
+  if (value instanceof Error) {
+    return walkEntries(
+      [["name", value.name], ["message", value.message], ["stack", value.stack], ...safeEntries(value)],
+      ancestors,
+      depth,
+    );
+  }
+  const toJSON = (value as { toJSON?: unknown }).toJSON;
+  if (typeof toJSON === "function") {
+    return walk((toJSON as () => unknown).call(value), ancestors, next);
+  }
+  return walkEntries(safeEntries(value), ancestors, depth);
 }
 
 /**
@@ -88,5 +119,5 @@ function walk(value: unknown, ancestors: Set<object>): unknown {
  * Never mutates the input. Outbox payloads are NOT passed through this; they must never contain secrets.
  */
 export function redactForAudit(value: unknown): unknown {
-  return walk(value, new Set());
+  return walk(value, new Set(), 0);
 }

@@ -143,6 +143,23 @@ describe("audit log and outbox", () => {
     expect(rows[0]?.action).toBe("ro");
   });
 
+  it("round-trips __proto__ keys and Map keys through jsonb without leaking secrets", async () => {
+    const entityId = newId();
+    const after = JSON.parse('{"__proto__":{"a":1,"password":"leak-1"},"password":"leak-2","keep":"yes"}');
+    after.m = new Map([["token", "leak-3"], ["fine", "ok"]]);
+    after.n = { m2: new Map<unknown, unknown>([[{ k: 1 }, "v"], ["Secret", "leak-4"]]) };
+    await withTenant(fx.a.tenantId, (tx) => recordAudit(tx, ctxFor(fx.a), { action: "proto", entityType: "p", entityId, after }), t.appDb);
+    const raw = await withTenant(fx.a.tenantId, (tx) => tx.execute(sql`select after::text as txt, after->'__proto__' as proto from audit_logs where entity_id = ${entityId}`), t.appDb);
+    const row = raw.rows[0] as { txt: string; proto: unknown };
+    expect(row.txt).not.toMatch(/leak-/);
+    expect(row.proto).toEqual({ a: 1, password: "[redacted]" });
+    const [r] = await withTenant(fx.a.tenantId, (tx) => tx.select().from(auditLogs).where(eq(auditLogs.entityId, entityId)), t.appDb);
+    const a = r?.after as Record<string, unknown>;
+    expect(a.keep).toBe("yes");
+    expect(a.password).toBe("[redacted]");
+    expect(a.m).toEqual({ token: "[redacted]", fine: "ok" });
+  });
+
   it("before/after undefined and null are stored as SQL NULL", async () => {
     const e1 = newId();
     const e2 = newId();
