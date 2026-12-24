@@ -198,6 +198,34 @@ describe("RLS coverage", () => {
     ]);
   });
 
+  it("flags a policy that is not an allowlisted definer policy, even when it only targets the migrator", async () => {
+    const n = "rls_probe_stray";
+    const problems = await probe(n, [
+      ...enableAndForce(n),
+      sql.raw(
+        `create policy tenant_isolation on "${n}" using (${STD}) with check (${STD})`,
+      ),
+      sql.raw(
+        `create policy stray_definer on "${n}" for select to bizos_migrator using (true)`,
+      ),
+    ]);
+    expect(problems).toEqual([
+      `${n}: not listed in rlsTables`,
+      `${n}: unexpected policy stray_definer`,
+    ]);
+  });
+
+  it("the allowlisted definer policies are exactly the two migrator-only SELECT policies", async () => {
+    const r = await t.migratorDb.execute<{ relname: string; polname: string; polcmd: string }>(sql`
+      select c.relname, p.polname, p.polcmd::text as polcmd
+      from pg_policy p join pg_class c on c.oid = p.polrelid
+      where p.polname <> 'tenant_isolation' order by 1, 2`);
+    expect(r.rows).toEqual([
+      { relname: "memberships", polname: "membership_lookup_definer", polcmd: "r" },
+      { relname: "subscriptions", polname: "subscription_lookup_definer", polcmd: "r" },
+    ]);
+  });
+
   it("flags an extra permissive policy for PUBLIC, even on a table without tenant_id", async () => {
     const n = "rls_probe_public";
     await t.migratorDb.execute(

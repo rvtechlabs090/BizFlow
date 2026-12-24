@@ -37,7 +37,7 @@ export {
   type SessionCookieOptions,
   type SessionKind,
 } from "./auth/session";
-export { login, type LoginResult } from "./auth/login";
+export { login, type LoginResult, type LoginDeps } from "./auth/login";
 export { checkThrottle, type ThrottleLimit } from "./auth/throttle";
 export { normalizeEmail } from "./auth/normalizeEmail";
 export { registerUser } from "./auth/registration";
@@ -64,6 +64,14 @@ export {
 export { roleTemplates, type RoleTemplate } from "./authz/roleTemplates";
 export { loadRequestContext } from "./tenancy/loadContext";
 export { updateTenantStatus } from "./tenancy/status";
+export {
+  getPlatformRole,
+  getTenantStatus,
+  createPlatformAdminUser,
+  listTenantMetadata,
+  type PlatformRole,
+  type TenantMetadata,
+} from "./tenancy/platformSupport";
 export { invalidateTenantCache, invalidateMembershipCache } from "./tenancy/contextCache";
 export { assertPermission, assertModule } from "./authz/assert";
 export { widestScope } from "./authz/scope";

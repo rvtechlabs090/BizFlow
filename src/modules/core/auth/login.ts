@@ -2,7 +2,8 @@ import { logger } from "@/lib/logger";
 import type { Db } from "../db/client";
 import { dummyVerify as realDummyVerify, needsRehash, hashPassword, verifyPassword } from "./password";
 import { normalizeEmail } from "./normalizeEmail";
-import { createSession } from "./session";
+import { createSession, type SessionKind } from "./session";
+import { findActivePlatformRole } from "../tenancy/repo/platformRepo";
 import { checkThrottle, type ThrottleLimit } from "./throttle";
 import {
   findUserByEmail,
@@ -24,6 +25,12 @@ export interface LoginDeps {
   now?: () => Date;
   dummyVerify?: () => Promise<void>;
   limits?: { ip: ThrottleLimit; acct: ThrottleLimit };
+  /**
+   * Kind of session to open (default "tenant"). "platform" additionally requires an active
+   * platform_admins row: anything else is the same generic `{ ok: false }` as a wrong password,
+   * and the result carries no memberships and a session with no active tenant.
+   */
+  sessionKind?: SessionKind;
 }
 
 export type LoginResult =
@@ -73,6 +80,12 @@ export async function login(
     return FAIL;
   }
 
+  const kind = deps.sessionKind ?? "tenant";
+  if (kind === "platform" && !(await findActivePlatformRole(db, user.id))) {
+    logger.warn("login failed", { ip: input.ip });
+    return FAIL;
+  }
+
   await recordLoginSuccess(
     db,
     user.id,
@@ -81,14 +94,18 @@ export async function login(
   );
 
   // user.id is password-verified here.
-  const usable = (await listUserMemberships(db, user.id)).filter(
-    (m) => m.status === "active" && m.tenantStatus === "active",
-  );
+  const usable =
+    kind === "platform"
+      ? []
+      : (await listUserMemberships(db, user.id)).filter(
+          (m) => m.status === "active" && m.tenantStatus === "active",
+        );
   const { token } = await createSession(
     db,
     {
       userId: user.id,
       tenantId: usable.length === 1 ? usable[0]!.tenantId : null,
+      kind,
       ip: input.ip,
       userAgent: input.userAgent,
     },

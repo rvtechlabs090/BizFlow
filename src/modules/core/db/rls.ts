@@ -44,6 +44,16 @@ export function enableTenantRls(table: string): string {
   ].join("--> statement-breakpoint\n");
 }
 
+/**
+ * The only policies besides `tenant_isolation` that may exist: SELECT-only, scoped to the table
+ * owner `bizos_migrator`, so SECURITY DEFINER functions can read across tenants (see 0003/0004).
+ * Anything else (even a policy for another role) is reported, so a stray policy cannot slip in.
+ */
+export const allowedDefinerPolicies: readonly { table: string; name: string }[] = [
+  { table: "memberships", name: "membership_lookup_definer" },
+  { table: "subscriptions", name: "subscription_lookup_definer" },
+];
+
 /** How PostgreSQL 16 deparses TENANT_EXPR in pg_policies / pg_get_expr. */
 export const TENANT_EXPR_DEPARSED =
   "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)";
@@ -166,6 +176,35 @@ export async function findRlsProblems(db: Db): Promise<string[]> {
     problems.push(
       `${e.relname}: permissive policy ${e.polname} reaches bizos_app (via ${e.via})`,
     );
+  }
+
+  const others = await db.execute<{
+    relname: string;
+    polname: string;
+    polcmd: string;
+    polpermissive: boolean;
+    roles: string[];
+    reaches_app: boolean;
+  }>(sql`
+    select c.relname, p.polname, p.polcmd::text as polcmd, p.polpermissive,
+      (select array_agg(case when x.r = 0 then 'public' else pg_get_userbyid(x.r)::text end order by 1)
+         from unnest(p.polroles) as x(r))::text[] as roles,
+      exists (select 1 from unnest(p.polroles) as x(r)
+              where x.r = 0 or pg_has_role('bizos_app', x.r, 'member')) as reaches_app
+    from pg_policy p
+    join pg_class c on c.oid = p.polrelid
+    join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public' and p.polname <> 'tenant_isolation'
+    order by 1, 2`);
+  for (const o of others.rows) {
+    // Permissive policies reaching bizos_app are already reported above.
+    if (o.reaches_app && o.polpermissive) continue;
+    const listed = allowedDefinerPolicies.some((a) => a.table === o.relname && a.name === o.polname);
+    const shapeOk = o.polcmd === "r" && o.roles.length === 1 && o.roles[0] === "bizos_migrator";
+    if (!listed) problems.push(`${o.relname}: unexpected policy ${o.polname}`);
+    else if (!shapeOk) {
+      problems.push(`${o.relname}: definer policy ${o.polname} must be SELECT-only for bizos_migrator`);
+    }
   }
   return problems;
 }
