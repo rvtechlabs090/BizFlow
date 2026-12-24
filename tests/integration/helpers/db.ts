@@ -6,6 +6,8 @@ import { runMigrations } from "@/modules/core/db/migrate";
 
 export interface TestDatabase {
   appDb: Db;
+  /** Connection string of the app role for this database (for extra pools). */
+  appUrl: string;
   migratorDb: Db;
   drop(): Promise<void>;
 }
@@ -58,10 +60,12 @@ function requireEnv(name: string): string {
 
 /**
  * Creates a fresh, uniquely named database (owned by bizos_migrator, which has CREATEDB),
- * applies all migrations, and returns handles for both roles. `drop()` closes the pools and
+ * applies all migrations, and returns handles for both roles (`appPoolMax` sizes the app pool, default 4). `drop()` closes the pools and
  * drops the database; call it in `afterAll`.
  */
-export async function createTestDatabase(): Promise<TestDatabase> {
+export async function createTestDatabase(
+  opts: { appPoolMax?: number } = {},
+): Promise<TestDatabase> {
   const appUrl = requireEnv("DATABASE_URL");
   const migratorUrl = requireEnv("DATABASE_MIGRATOR_URL");
   const name = `bizos_test_${randomUUID().replaceAll("-", "")}`;
@@ -79,13 +83,15 @@ export async function createTestDatabase(): Promise<TestDatabase> {
     await admin.query(`CREATE DATABASE "${name}"`);
     const migratorDb = createDb(withDatabase(migratorUrl, name), 2);
     handles.push(migratorDb);
-    const appDb = createDb(withDatabase(appUrl, name), 4);
+    const testAppUrl = withDatabase(appUrl, name);
+    const appDb = createDb(testAppUrl, opts.appPoolMax ?? 4);
     handles.push(appDb);
     await runMigrations(migratorDb);
 
     let dropped = false;
     return {
       appDb,
+      appUrl: testAppUrl,
       migratorDb,
       async drop() {
         if (dropped) return;
