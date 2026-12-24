@@ -19,6 +19,7 @@ function assertSingleLine(field: string, value: string): void {
 
 function validate(msg: MailMessage): void {
   assertSingleLine("recipient", msg.to);
+  if (/[,;]/.test(msg.to)) throw new Error("Invalid recipient: exactly one address is allowed");
   assertSingleLine("subject", msg.subject);
 }
 

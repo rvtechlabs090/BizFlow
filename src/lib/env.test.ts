@@ -25,16 +25,76 @@ describe("parseEnv", () => {
   });
 
   it("requires DATA_ENCRYPTION_KEY to be base64 of 32 bytes", () => {
-    expect(() => parseEnv({ ...valid, DATA_ENCRYPTION_KEY: "b".repeat(32) })).toThrowError(
-      /DATA_ENCRYPTION_KEY/,
-    );
     expect(() =>
-      parseEnv({ ...valid, DATA_ENCRYPTION_KEY: Buffer.alloc(16).toString("base64") }),
+      parseEnv({ ...valid, DATA_ENCRYPTION_KEY: "b".repeat(32) }),
+    ).toThrowError(/DATA_ENCRYPTION_KEY/);
+    expect(() =>
+      parseEnv({
+        ...valid,
+        DATA_ENCRYPTION_KEY: Buffer.alloc(16).toString("base64"),
+      }),
     ).toThrowError(/DATA_ENCRYPTION_KEY/);
   });
 
+  it("rejects placeholder (all-equal-byte) keys in production only", () => {
+    const zero = Buffer.alloc(32).toString("base64");
+    expect(() =>
+      parseEnv({ ...valid, NODE_ENV: "production", DATA_ENCRYPTION_KEY: zero }),
+    ).toThrowError(/DATA_ENCRYPTION_KEY/);
+    expect(() =>
+      parseEnv({
+        ...valid,
+        NODE_ENV: "development",
+        DATA_ENCRYPTION_KEY: zero,
+      }),
+    ).not.toThrow();
+    expect(() =>
+      parseEnv({
+        ...valid,
+        NODE_ENV: "production",
+        DATA_ENCRYPTION_KEY: Buffer.from(
+          "0123456789abcdef0123456789ABCDEF",
+        ).toString("base64"),
+      }),
+    ).not.toThrow();
+  });
+
+  it("validates key id and old keys without quoting them", () => {
+    const old = Buffer.alloc(32, 9).toString("base64");
+    const e = parseEnv({
+      ...valid,
+      DATA_ENCRYPTION_KEYS_OLD: JSON.stringify({ k0: old }),
+    });
+    expect(e.DATA_ENCRYPTION_KEY_ID).toBe("k1");
+    expect(e.DATA_ENCRYPTION_KEYS_OLD).toEqual({ k0: old });
+    expect(() =>
+      parseEnv({ ...valid, DATA_ENCRYPTION_KEY_ID: "bad:id" }),
+    ).toThrowError(/KEY_ID/);
+    expect(() =>
+      parseEnv({
+        ...valid,
+        DATA_ENCRYPTION_KEYS_OLD: JSON.stringify({ k1: old }),
+      }),
+    ).toThrowError(/current DATA_ENCRYPTION_KEY_ID/);
+    let msg = "";
+    try {
+      parseEnv({ ...valid, DATA_ENCRYPTION_KEYS_OLD: `{"k0":"${old}"` });
+    } catch (err) {
+      msg = (err as Error).message;
+    }
+    expect(msg).toMatch(/DATA_ENCRYPTION_KEYS_OLD/);
+    expect(msg).not.toContain(old);
+    expect(() =>
+      parseEnv({ ...valid, DATA_ENCRYPTION_KEYS_OLD: '{"k0":"short"}' }),
+    ).toThrowError(/DATA_ENCRYPTION_KEYS_OLD/);
+  });
+
   it("rejects invalid values", () => {
-    expect(() => parseEnv({ ...valid, APP_URL: "not-a-url" })).toThrowError(/APP_URL/);
-    expect(() => parseEnv({ ...valid, NODE_ENV: "staging" })).toThrowError(/NODE_ENV/);
+    expect(() => parseEnv({ ...valid, APP_URL: "not-a-url" })).toThrowError(
+      /APP_URL/,
+    );
+    expect(() => parseEnv({ ...valid, NODE_ENV: "staging" })).toThrowError(
+      /NODE_ENV/,
+    );
   });
 });

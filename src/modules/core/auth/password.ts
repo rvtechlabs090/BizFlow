@@ -14,13 +14,24 @@ import { COMMON_PASSWORDS } from "./commonPasswords";
 export const ARGON2_PARAMS = { memoryCost: 19456, timeCost: 2, parallelism: 1 } as const;
 
 export const MIN_PASSWORD_LENGTH = 10;
+/** Counted in code points; bounds CPU/memory spent on unauthenticated input. */
+export const MAX_PASSWORD_LENGTH = 1024;
+
+/** Cheap pre-check that avoids copying/iterating megabyte strings (UTF-16 units >= code points). */
+function exceedsMax(plain: string): boolean {
+  return plain.length > MAX_PASSWORD_LENGTH * 2 || [...plain].length > MAX_PASSWORD_LENGTH;
+}
 
 export function hashPassword(plain: string): Promise<string> {
+  if (exceedsMax(plain)) {
+    return Promise.reject(new Error(`Password exceeds ${MAX_PASSWORD_LENGTH} characters`));
+  }
   return hash(plain, ARGON2_PARAMS);
 }
 
 /** Never throws: malformed/unsupported hashes simply fail verification. */
 export async function verifyPassword(hashed: string, plain: string): Promise<boolean> {
+  if (exceedsMax(plain)) return false;
   try {
     return await verify(hashed, plain);
   } catch {
@@ -50,7 +61,7 @@ export async function dummyVerify(): Promise<void> {
   await verifyPassword(DUMMY_HASH, "not-the-dummy-password");
 }
 
-export type PasswordPolicyResult = { ok: true } | { ok: false; reason: "too_short" | "too_common" };
+export type PasswordPolicyResult = { ok: true } | { ok: false; reason: "too_short" | "too_common" | "too_long" };
 
 const LEET: Record<string, string> = {
   "0": "o",
@@ -85,7 +96,7 @@ function isSequence(s: string): boolean {
 }
 
 function isTrivialPattern(lower: string): boolean {
-  if (/^(.)\1*$/.test(lower)) return true;
+  if (/^(.)\1*$/u.test(lower)) return true;
   if (isSequence(lower)) return true;
   return KEYBOARD_RUNS.some((run) => run.includes(lower));
 }
@@ -105,6 +116,7 @@ function containsContext(lower: string, ctx?: { email?: string; name?: string })
   const tokens: string[] = [];
   const local = ctx.email?.split("@")[0]?.trim().toLowerCase();
   if (local) tokens.push(local);
+  if (local) tokens.push(...local.split(/[._+-]+/));
   if (ctx.name) tokens.push(...ctx.name.toLowerCase().split(/[\s.,_-]+/));
   return tokens.some((t) => t.length >= 4 && lower.includes(t));
 }
@@ -113,7 +125,8 @@ export function validatePasswordPolicy(
   plain: string,
   context?: { email?: string; name?: string },
 ): PasswordPolicyResult {
-  if (plain.length < MIN_PASSWORD_LENGTH) return { ok: false, reason: "too_short" };
+  if (exceedsMax(plain)) return { ok: false, reason: "too_long" };
+  if ([...plain].length < MIN_PASSWORD_LENGTH) return { ok: false, reason: "too_short" };
   const lower = plain.toLowerCase();
   if (isTrivialPattern(lower) || isCommon(lower) || containsContext(lower, context)) {
     return { ok: false, reason: "too_common" };

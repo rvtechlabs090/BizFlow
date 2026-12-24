@@ -23,6 +23,14 @@ describe("memory mailer", () => {
   });
 });
 
+describe("recipient", () => {
+  it("allows a single address only", async () => {
+    const m = createMemoryMailer();
+    await expect(m.send({ to: "a@x.com, b@x.com", subject: "s", text: "t" })).rejects.toThrow();
+    await expect(m.send({ to: "a@x.com;b@x.com", subject: "s", text: "t" })).rejects.toThrow();
+  });
+});
+
 describe("smtp mailer", () => {
   beforeEach(() => sendMail.mockClear());
 

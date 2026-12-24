@@ -33,6 +33,13 @@ describe("password hashing", () => {
     expect(needsRehash("garbage")).toBe(true);
   });
 
+  it("bounds oversized input", async () => {
+    const huge = "a".repeat(10_000);
+    await expect(hashPassword(huge)).rejects.toThrow(/exceeds/);
+    const h = await hashPassword("correct horse battery");
+    expect(await verifyPassword(h, huge)).toBe(false);
+  });
+
   it("dummyVerify resolves without throwing", async () => {
     await expect(dummyVerify()).resolves.toBeUndefined();
   });
@@ -73,6 +80,17 @@ describe("validatePasswordPolicy", () => {
     expect(reason("Tr0ub4dor&3x9Zq", ctx)).toBe("ok");
     // short name tokens (<4) are ignored
     expect(reason("zq-Bob-9xKw-Lp3v", { name: "Bob Li" })).toBe("ok");
+  });
+
+  it("enforces max length and counts code points", () => {
+    expect(reason("x".repeat(10_000))).toBe("too_long");
+    expect(reason("k7Vq-m2Xp-9Lw4".repeat(80))).toBe("too_long");
+    expect(reason("\u{1F600}".repeat(9))).toBe("too_short");
+    expect(reason("\u{1F600}".repeat(10))).toBe("too_common");
+  });
+
+  it("splits the email local part into tokens", () => {
+    expect(reason("zz-ranasinghe-9Kq", { email: "ravindu.ranasinghe@example.com" })).toBe("too_common");
   });
 
   it("accepts a strong password", () => {

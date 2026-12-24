@@ -8,7 +8,7 @@ import { getEnv } from "./env";
  * replayed on another row. Rotation: new writes use the current key; old keys stay available
  * through DATA_ENCRYPTION_KEYS_OLD so existing payloads still decrypt.
  */
-export const DEFAULT_KEY_ID = "k1";
+const PART_RE = /^[A-Za-z0-9_-]*$/;
 
 export interface FieldCipherConfig {
   currentKeyId: string;
@@ -26,7 +26,7 @@ export function createFieldCipher(config: FieldCipherConfig): FieldCipher {
   for (const [id, b64] of Object.entries(config.keys)) {
     if (id.includes(":")) throw new Error("Invalid encryption key id");
     const key = Buffer.from(b64, "base64");
-    if (key.length !== 32) throw new Error(`Encryption key "${id}" must be 32 bytes`);
+    if (key.length !== 32 || key.toString("base64") !== b64) throw new Error(`Encryption key "${id}" must be 32 bytes`);
     keys.set(id, key);
   }
   if (!keys.has(config.currentKeyId)) throw new Error("Current encryption key is not configured");
@@ -54,8 +54,11 @@ export function createFieldCipher(config: FieldCipherConfig): FieldCipher {
         throw new Error("Invalid encrypted field format");
       }
       const [, keyId, ivS, tagS, dataS] = parts as [string, string, string, string, string, string];
+      if (![keyId, ivS, tagS, dataS].every((p) => PART_RE.test(p))) {
+        throw new Error("Invalid encrypted field format");
+      }
       const key = keys.get(keyId);
-      if (!key) throw new Error("Unknown key id for encrypted field");
+if (!key) throw new Error("Unknown key id for encrypted field");
       try {
         const iv = Buffer.from(ivS, "base64url");
         const tag = Buffer.from(tagS, "base64url");
@@ -73,15 +76,17 @@ export function createFieldCipher(config: FieldCipherConfig): FieldCipher {
 
 let defaultCipher: FieldCipher | undefined;
 
+/** Test hook: drop the cached env-backed cipher. */
+export function resetDefaultCipher(): void {
+  defaultCipher = undefined;
+}
+
 function getDefaultCipher(): FieldCipher {
   if (!defaultCipher) {
     const e = getEnv();
-    const old = e.DATA_ENCRYPTION_KEYS_OLD
-      ? (JSON.parse(e.DATA_ENCRYPTION_KEYS_OLD) as Record<string, string>)
-      : {};
     defaultCipher = createFieldCipher({
-      currentKeyId: DEFAULT_KEY_ID,
-      keys: { ...old, [DEFAULT_KEY_ID]: e.DATA_ENCRYPTION_KEY },
+      currentKeyId: e.DATA_ENCRYPTION_KEY_ID,
+      keys: { ...e.DATA_ENCRYPTION_KEYS_OLD, [e.DATA_ENCRYPTION_KEY_ID]: e.DATA_ENCRYPTION_KEY },
     });
   }
   return defaultCipher;

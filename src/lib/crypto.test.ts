@@ -1,6 +1,13 @@
 import { randomBytes } from "node:crypto";
-import { describe, expect, it } from "vitest";
-import { createFieldCipher } from "./crypto";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createFieldCipher, decryptField, encryptField, resetDefaultCipher } from "./crypto";
+import { parseEnv } from "./env";
+
+const envState = vi.hoisted(() => ({ env: {} as Record<string, unknown> }));
+vi.mock("./env", async (orig) => ({
+  ...(await orig<typeof import("./env")>()),
+  getEnv: () => envState.env,
+}));
 
 const k1 = randomBytes(32).toString("base64");
 const k0 = randomBytes(32).toString("base64");
@@ -51,7 +58,14 @@ describe("field encryption", () => {
     expect(() => cipher.decryptField("garbage")).toThrow(/format/i);
     expect(() => cipher.decryptField(swap(c, 0, "v2"))).toThrow(/format|version/i);
     expect(() => cipher.decryptField(swap(c, 1, "k9"))).toThrow(/unknown key/i);
-    expect(() => cipher.decryptField(swap(c, 1, "k9"))).not.toThrow(k1);
+    let msg = "";
+    try {
+      cipher.decryptField(swap(c, 1, "k9"));
+    } catch (e) {
+      msg = (e as Error).message;
+    }
+    expect(msg).not.toContain(k1);
+    expect(() => cipher.decryptField(swap(c, 2, "!!!!"))).toThrow(/format/i);
   });
 
   it("supports key rotation via old keys", () => {
@@ -67,5 +81,34 @@ describe("field encryption", () => {
     expect(() =>
       createFieldCipher({ currentKeyId: "k1", keys: { k1: Buffer.alloc(16).toString("base64") } }),
     ).toThrow(/32 bytes/);
+  });
+});
+
+describe("env-backed rotation", () => {
+  const base = {
+    DATABASE_URL: "x",
+    DATABASE_MIGRATOR_URL: "x",
+    APP_URL: "http://localhost:3000",
+    SESSION_PEPPER: "a".repeat(32),
+    SMTP_URL: "smtp://localhost",
+    MAIL_FROM: "a@b.c",
+    NODE_ENV: "test",
+  };
+  beforeEach(resetDefaultCipher);
+
+  it("old payloads keep decrypting after rotating to a new key id", () => {
+    envState.env = parseEnv({ ...base, DATA_ENCRYPTION_KEY: k0 });
+    const legacy = encryptField("legacy", { aad: "a" });
+    expect(legacy.startsWith("v1:k1:")).toBe(true);
+
+    resetDefaultCipher();
+    envState.env = parseEnv({
+      ...base,
+      DATA_ENCRYPTION_KEY: k1,
+      DATA_ENCRYPTION_KEY_ID: "k2",
+      DATA_ENCRYPTION_KEYS_OLD: JSON.stringify({ k1: k0 }),
+    });
+    expect(decryptField(legacy, { aad: "a" })).toBe("legacy");
+    expect(encryptField("fresh").startsWith("v1:k2:")).toBe(true);
   });
 });
