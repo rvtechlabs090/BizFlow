@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: bizos
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://bizos_app:bizos_app@localhost:5432/bizos
+      DATABASE_MIGRATOR_URL: postgres://bizos_migrator:bizos_migrator@localhost:5432/bizos
+      DATABASE_ADMIN_URL: postgres://postgres:postgres@localhost:5432/bizos
+      APP_URL: http://localhost:3000
+      SESSION_PEPPER: ci-session-pepper-ci-session-pepper-00
+      DATA_ENCRYPTION_KEY: ci-data-key-ci-data-key-ci-data-key-00
+      SMTP_URL: smtp://localhost:1025
+      MAIL_FROM: BizOS <no-reply@bizos.local>
+      NODE_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run depcheck
+      - run: npm run test
+      - name: Integration tests
+        run: npm run test:integration --if-present
