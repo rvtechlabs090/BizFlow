@@ -1,4 +1,5 @@
-# Local development services. Reads passwords from ../.env (copy .env.example to .env).
+# Local development services. Start with `npm run db:up` (= docker compose --env-file .env -f docker/compose.yml up -d):
+# Compose reads interpolation vars from the project dir (docker/), so the root .env must be passed with --env-file.
 name: bizos
 services:
   postgres:

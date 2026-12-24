@@ -10,7 +10,10 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run src",
     "test:integration": "vitest run --config vitest.integration.config.ts",
-    "depcheck": "depcruise src --config .dependency-cruiser.cjs"
+    "depcheck": "depcruise src --config .dependency-cruiser.cjs",
+    "db:up": "docker compose --env-file .env -f docker/compose.yml up -d",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "tsx scripts/migrate.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.10.0",
