@@ -89,3 +89,16 @@ export { inviteUser, acceptInvitation } from "./users/service/invitations";
 export { listMembers, setMemberRoles, disableMember, type Member } from "./users/service/members";
 export { listRoles, createRole, updateRolePermissions, type RoleView } from "./users/service/roles";
 // --- end Members, invitations and roles ---
+
+// --- App shell / UI support (Task 12A) ---
+export { buildNavigation, type NavItem } from "./tenancy/navigation";
+export {
+  getDashboardSummary,
+  getShellInfo,
+  listMyWorkspaces,
+  type DashboardSummary,
+  type ShellInfo,
+  type Workspace,
+} from "./tenancy/dashboardService";
+export { getSessionInfo, type SessionInfo } from "./auth/sessionInfo";
+// --- end App shell / UI support ---
