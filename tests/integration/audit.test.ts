@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { desc, eq } from "drizzle-orm";
+import { desc, eq, sql } from "drizzle-orm";
 import { newId } from "@/lib/ids";
 import { auditLogs, outboxEvents, platformAuditLogs } from "@/modules/core/db/schema";
 import { recordAudit, recordPlatformAudit } from "@/modules/core/audit/audit";
@@ -134,6 +134,30 @@ describe("audit log and outbox", () => {
       withTenant(fx.a.tenantId, (tx) => tx.delete(auditLogs).where(eq(auditLogs.entityId, entityId)), t.appDb),
     );
     expect(pgCode(del)).toBe(INSUFFICIENT_PRIVILEGE);
+    const rows = await withTenant(
+      fx.a.tenantId,
+      (tx) => tx.select().from(auditLogs).where(eq(auditLogs.entityId, entityId)),
+      t.appDb,
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.action).toBe("ro");
+  });
+
+  it("before/after undefined and null are stored as SQL NULL", async () => {
+    const e1 = newId();
+    const e2 = newId();
+    await withTenant(fx.a.tenantId, async (tx) => {
+      await recordAudit(tx, ctxFor(fx.a), { action: "nul", entityType: "n", entityId: e1 });
+      await recordAudit(tx, ctxFor(fx.a), { action: "nul", entityType: "n", entityId: e2, before: null, after: null });
+    }, t.appDb);
+    const rows = await withTenant(fx.a.tenantId, (tx) => tx.select().from(auditLogs).where(eq(auditLogs.action, "nul")), t.appDb);
+    expect(rows).toHaveLength(2);
+    for (const r of rows) {
+      expect(r.before).toBeNull();
+      expect(r.after).toBeNull();
+    }
+    const raw = await withTenant(fx.a.tenantId, (tx) => tx.execute(sql`select count(*)::int as n from audit_logs where action = 'nul' and before is null and after is null`), t.appDb);
+    expect((raw.rows[0] as { n: number }).n).toBe(2);
   });
 
   it("platform audit rows are written with no tenant context, redacted, and are immutable", async () => {
