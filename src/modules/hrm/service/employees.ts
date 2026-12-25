@@ -43,6 +43,7 @@ import {
   type EmployeeRow,
   type SummaryRow,
 } from "../repo/employeeRepo";
+import { todayIn, validateDates } from "./dates";
 import { insertHistory, listHistoryRows, type ChangeType } from "../repo/historyRepo";
 import {
   SENSITIVE_INPUT_KEYS,
@@ -99,11 +100,6 @@ export type HistoryEntry = {
 const aad = (tenantId: string, employeeId: string) => `${tenantId}:employee:${employeeId}`;
 const notFound = () => new NotFoundError("Employee not found");
 const fieldError = (field: string, message: string) => new ValidationError({ [field]: [message] });
-
-/** `YYYY-MM-DD` for "now" in the tenant's timezone. */
-function todayIn(timeZone: string): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
-}
 
 /** Sensitive columns visible to holders of the permission, or to the employee themself. */
 const canSeeSensitive = (ctx: RequestContext, employeeId: string) =>
@@ -210,14 +206,6 @@ async function validateManager(tx: Tx, tenantId: string, managerId: string, empl
   if (chain.length + below > MAX_MANAGER_DEPTH) {
     throw new ConflictError("MANAGER_DEPTH", `The reporting chain may be at most ${MAX_MANAGER_DEPTH} levels deep`);
   }
-}
-
-/** Probation must not precede joining; a date of birth must be in the past (tenant-local today). */
-function validateDates(d: { joinedOn: string; probationEndsOn?: string | null; dob?: string | null }, today: string): void {
-  if (d.probationEndsOn && d.probationEndsOn < d.joinedOn) {
-    throw fieldError("probationEndsOn", "Probation cannot end before the joining date");
-  }
-  if (d.dob && d.dob >= today) throw fieldError("dob", "Date of birth must be in the past");
 }
 
 const asId = (id: string): string => {

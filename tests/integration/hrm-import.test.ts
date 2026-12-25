@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { ConflictError, ForbiddenError, ValidationError } from "@/lib/errors";
@@ -11,6 +12,7 @@ import { ctxWithHrm, mkDepartment, mkDesignation, mkEmployee } from "./helpers/h
 import { asTenant, createTestDatabase, rejection, type TestDatabase } from "./helpers/db";
 
 const IMPORT = "hrm.employee.import";
+const FULL = [IMPORT, "hrm.employee.sensitive.read", "hrm.department.manage", "hrm.designation.manage"];
 const HEAD = "employee_no,first_name,last_name,nic,dob,gender,marital_status,email,phone,address,department,designation,branch,manager_employee_no,employment_type,joined_on,probation_ends_on";
 const line = (o: Record<string, string>) =>
   HEAD.split(",").map((c) => {
@@ -38,7 +40,7 @@ describe("hrm employee import", () => {
   const newTenant = async () => (await provision(t, `Biz ${newId()}`)).tenantId;
   const setup = async () => {
     const tenantId = await newTenant();
-    return { tenantId, ctx: await ctxWithHrm(t, tenantId, [IMPORT]) };
+    return { tenantId, ctx: await ctxWithHrm(t, tenantId, FULL) };
   };
   const all = (tenantId: string) => asTenant(t.migratorDb, tenantId, (tx) => tx.select().from(employees));
   const audits = (tenantId: string, action: string) =>
@@ -52,7 +54,7 @@ describe("hrm employee import", () => {
     expect(await rejection(previewEmployeeImport(ctx, file, opts, t.appDb))).toBeInstanceOf(ForbiddenError);
     expect(await rejection(commitEmployeeImport(ctx, file, opts, t.appDb))).toBeInstanceOf(ForbiddenError);
     expect(() => getEmployeeImportTemplate(ctx)).toThrow(ForbiddenError);
-    const noModule = { ...(await ctxWithHrm(t, tenantId, [IMPORT])), enabledModules: new Set(["core"]) };
+    const noModule = { ...(await ctxWithHrm(t, tenantId, FULL)), enabledModules: new Set(["core"]) };
     expect(await rejection(commitEmployeeImport(noModule, file, opts, t.appDb))).toBeInstanceOf(ForbiddenError);
     expect(await all(tenantId)).toHaveLength(0);
   });
@@ -232,6 +234,103 @@ describe("hrm employee import", () => {
     await commitEmployeeImport(ctx, csv(p(1, { first_name: "=SUM(1)", address: "@home" })), opts, t.appDb);
     const [row] = await all(tenantId);
     expect(row).toMatchObject({ firstName: "=SUM(1)", address: "@home" });
+  });
+
+  it("validates dates per row: dob in the future, probation before joining", async () => {
+    const { tenantId, ctx } = await setup();
+    const file = csv(
+      p(1, { dob: "2999-01-01" }),
+      p(2, { probation_ends_on: "2025-12-31" }),
+      p(3, { dob: "1990-01-01", probation_ends_on: "2026-06-01" }),
+    );
+    const pre = await previewEmployeeImport(ctx, file, opts, t.appDb);
+    expect(pre.errors.map((e) => `${e.row}:${e.field}`)).toEqual(["2:dob", "3:probation_ends_on"]);
+    expect(await rejection(commitEmployeeImport(ctx, file, opts, t.appDb))).toBeInstanceOf(ValidationError);
+    expect(await all(tenantId)).toHaveLength(0);
+  });
+
+  it("NIC and DOB need hrm.employee.sensitive.read, with no NIC existence probe", async () => {
+    const { tenantId } = await setup();
+    await mkEmployee(t, tenantId, { employeeNo: "OLD", nic: "199111111111" });
+    const lim = await ctxWithHrm(t, tenantId, [IMPORT]);
+    const pre = await previewEmployeeImport(lim, csv(p(1, { nic: "199111111111" }), p(2, { nic: "199222222222", dob: "1990-01-01" }), p(3)), opts, t.appDb);
+    expect(pre.errors.map((e) => `${e.row}:${e.field}:${e.message}`)).toEqual([
+      "2:nic:You are not allowed to set this field",
+      "3:dob:You are not allowed to set this field",
+      "3:nic:You are not allowed to set this field",
+    ]);
+    expect(pre.toCreate).toBe(1);
+    expect(await commitEmployeeImport(lim, csv(p(3)), opts, t.appDb)).toEqual({ created: 1 });
+  });
+
+  it("createMissing needs the department / designation manage permissions", async () => {
+    const { tenantId } = await setup();
+    const lim = await ctxWithHrm(t, tenantId, [IMPORT]);
+    const pre = await previewEmployeeImport(lim, csv(p(1, { department: "Sales", designation: "Rep" })), { createMissing: true }, t.appDb);
+    expect(pre.errors.map((e) => `${e.field}:${e.message}`)).toEqual([
+      "department:You may not create departments",
+      "designation:You may not create designations",
+    ]);
+    const bad = await previewEmployeeImport((await setup()).ctx, csv(p(1, { department: "X" })), { createMissing: true }, t.appDb);
+    expect(bad.errors).toEqual([expect.objectContaining({ field: "department" })]);
+  });
+
+  it("fails mid-insert and leaves nothing behind", async () => {
+    const { tenantId, ctx } = await setup();
+    await t.migratorDb.execute(sql`
+      create or replace function bizos_test_boom() returns trigger language plpgsql as $$
+      begin if new.first_name = 'Boom' then raise exception 'boom'; end if; return new; end $$`);
+    await t.migratorDb.execute(sql`drop trigger if exists bizos_test_boom on employees`);
+    await t.migratorDb.execute(sql`create trigger bizos_test_boom before insert on employees for each row execute function bizos_test_boom()`);
+    try {
+      const file = csv(p(1, { department: "D1", designation: "G1" }), p(2), p(3, { first_name: "Boom" }), p(4));
+      await expect(commitEmployeeImport(ctx, file, { createMissing: true }, t.appDb)).rejects.toThrow();
+    } finally {
+      await t.migratorDb.execute(sql`drop trigger if exists bizos_test_boom on employees`);
+    }
+    expect(await all(tenantId)).toHaveLength(0);
+    expect(await asTenant(t.migratorDb, tenantId, (tx) => tx.select().from(departments))).toHaveLength(0);
+    expect(await asTenant(t.migratorDb, tenantId, (tx) => tx.select().from(designations))).toHaveLength(0);
+    expect(await audits(tenantId, "employee.created")).toHaveLength(0);
+    expect(await audits(tenantId, "department.created")).toHaveLength(0);
+    expect(await audits(tenantId, "employee.imported")).toHaveLength(0);
+    const ev = await asTenant(t.migratorDb, tenantId, (tx) => tx.select().from(outboxEvents).where(eq(outboxEvents.type, "EmployeeJoined")));
+    expect(ev).toHaveLength(0);
+  });
+
+  it("caps the manager chain at 20 levels", async () => {
+    const { tenantId, ctx } = await setup();
+    const chain = (n: number) =>
+      csv(...Array.from({ length: n }, (_, i) => p(i, { employee_no: `E${i}`, ...(i > 0 ? { manager_employee_no: `E${i - 1}` } : {}) })));
+    const pre = await previewEmployeeImport(ctx, chain(22), opts, t.appDb);
+    expect(pre.errors).toEqual([expect.objectContaining({ row: 23, field: "manager_employee_no" })]);
+    expect(await commitEmployeeImport(ctx, chain(21), opts, t.appDb)).toEqual({ created: 21 });
+    expect(await all(tenantId)).toHaveLength(21);
+  });
+
+  it("a manager on an invalid row gets a sensible message; invalid rows still reserve their keys", async () => {
+    const { ctx } = await setup();
+    const file = csv(
+      p(1, { employee_no: "M1", email: "bad-email", nic: "199444444444" }),
+      p(2, { manager_employee_no: "M1" }),
+      p(3, { nic: "199444444444" }),
+      p(4, { employee_no: "m1" }),
+    );
+    const pre = await previewEmployeeImport(ctx, file, opts, t.appDb);
+    const msgs = pre.errors.map((e) => `${e.row}:${e.field}:${e.message}`);
+    expect(msgs.some((m) => m.startsWith("3:manager_employee_no:") && m.includes("row 2") && !m.includes("No employee"))).toBe(true);
+    expect(msgs.some((m) => m.startsWith("4:nic:"))).toBe(true);
+    expect(msgs.some((m) => m.startsWith("5:employee_no:"))).toBe(true);
+  });
+
+  it("reports physical line numbers (blank lines and multi-line cells) and rejects non-UTF-8", async () => {
+    const { ctx } = await setup();
+    const file = `${HEAD}\r\n${line(p(1))}\r\n\r\n${line(p(2, { address: "a\nb" }))}\r\n${line(p(3, { joined_on: "x" }))}\r\n`;
+    const pre = await previewEmployeeImport(ctx, file, opts, t.appDb);
+    expect(pre.errors).toEqual([expect.objectContaining({ row: 6, field: "joined_on" })]);
+    const err = await rejection(previewEmployeeImport(ctx, csv(p(1, { first_name: "Ni\uFFFDal" })), opts, t.appDb));
+    expect(err).toBeInstanceOf(ValidationError);
+    expect(JSON.stringify((err as ValidationError).fieldErrors)).toContain("UTF-8");
   });
 
   it("two concurrent commits of the same file: one succeeds, one reports duplicates", async () => {
