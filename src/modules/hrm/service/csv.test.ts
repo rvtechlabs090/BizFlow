@@ -16,6 +16,13 @@ describe("sanitizeCsvCell", () => {
     ["\r=1", "'\r=1"],
     ["\n=1", "'\n=1"],
     ["  =1", "'  =1"],
+    ["\0=1", "'\0=1"],
+    [" \0 @x", "' \0 @x"],
+    ["\uFF1Dcmd", "'\uFF1Dcmd"],
+    ["\uFF0B1", "'\uFF0B1"],
+    ["\uFF0D1", "'\uFF0D1"],
+    ["\uFF20SUM(1)", "'\uFF20SUM(1)"],
+    [" \uFF1D1", "' \uFF1D1"],
     ["=cmd|' /C calc'!A0", "'=cmd|' /C calc'!A0"],
   ])("neutralises %j", (input, want) => {
     expect(sanitizeCsvCell(input)).toBe(want);

@@ -8,10 +8,10 @@ const BOM = "\uFEFF";
 /**
  * Text that a spreadsheet could read as a formula gets a leading `'` so it is shown as text:
  * anything whose first character is `=`, `+`, `-`, `@`, tab, CR or LF, or whose first non-blank
- * character is one of `=+-@`. Apply BEFORE quoting.
+ * character (blank = whitespace or NUL) is one of `=+-@` or the fullwidth forms U+FF1D, U+FF0B, U+FF0D, U+FF20. Apply BEFORE quoting.
  */
 export function sanitizeCsvCell(value: string): string {
-  return /^[\t\r\n]|^\s*[=+\-@]/.test(value) ? `'${value}` : value;
+  return /^[\t\r\n]|^[\s\0]*[=+\-@\uFF1D\uFF0B\uFF0D\uFF20]/.test(value) ? `'${value}` : value;
 }
 
 const quote = (s: string): string => (/[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);

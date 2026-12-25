@@ -26,7 +26,11 @@ export type Report = {
   columns: ReportColumn[];
   rows: ReportRow[];
   generatedAt: string;
+  /** Date of generation in the tenant's timezone (used for export filenames). */
+  generatedOn: string;
   truncated: boolean;
+  /** Set when a column's values are approximations the viewer should be told about. */
+  note?: string;
 };
 
 const c = (key: string, label: string): ReportColumn => ({ key, label });
@@ -60,7 +64,7 @@ export const REPORT_DEFS: Record<ReportName, { title: string; columns: ReportCol
   },
   probation_due: {
     title: "Probation due",
-    columns: [c("employeeNo", "Employee no."), c("employeeName", "Name"), c("department", "Department"), c("joinedOn", "Joined on"), c("probationEndsOn", "Probation ends on")],
+    columns: [c("employeeNo", "Employee no."), c("employeeName", "Name"), c("department", "Department"), c("joinedOn", "Joined on"), c("probationEndsOn", "Probation ends on"), c("overdue", "Overdue")],
   },
   birthdays: {
     title: "Birthdays",
@@ -92,10 +96,12 @@ export async function getReport(
   const limit = max + 1;
   const departmentId = p.departmentId as string | undefined;
 
+  let todayLocal = "";
   const rows = await withTenant(
     ctx.tenantId,
     async (tx) => {
       const today = todayIn(await tenantTimezone(tx, ctx.tenantId));
+      todayLocal = today;
       const year = Number(today.slice(0, 4));
       const base = { departmentId, limit };
       switch (name) {
@@ -123,5 +129,21 @@ export async function getReport(
     db,
   );
   const truncated = rows.length > max;
-  return { name, title: def.title, columns: def.columns, rows: truncated ? rows.slice(0, max) : rows, generatedAt: new Date().toISOString(), truncated };
+  let columns = def.columns;
+  let note: string | undefined;
+  if (name === "headcount" && p.asOf && p.asOf !== todayLocal) {
+    // No status history exists: for a past date the status column is the current one, except that people who left later show as active.
+    note = "Status for a past date is approximate: people who have since left are shown as active.";
+    columns = columns.map((col) => (col.key === "status" ? { ...col, label: "Status (approximate for past dates)" } : col));
+  }
+  return {
+    name,
+    title: def.title,
+    columns,
+    rows: truncated ? rows.slice(0, max) : rows,
+    generatedAt: new Date().toISOString(),
+    generatedOn: todayLocal,
+    truncated,
+    ...(note ? { note } : {}),
+  };
 }

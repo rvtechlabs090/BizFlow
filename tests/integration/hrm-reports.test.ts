@@ -9,6 +9,11 @@ import { asTenant, createTestDatabase, rejection, type TestDatabase } from "./he
 import { ctxFor, provisionWithOwner } from "./helpers/ctx";
 import { ctxWithHrm, mkDepartment, mkEmployee } from "./helpers/hrmFixtures";
 import { addDays, mkLeaveTypes, today } from "./helpers/leaveFixtures";
+import { addMember } from "./helpers/membersFixture";
+import { eq } from "drizzle-orm";
+import { memberships } from "@/modules/core/db/schema";
+import { createLeaveType } from "@/modules/hrm";
+import { departments } from "@/modules/hrm/db/schema";
 
 let t: TestDatabase;
 const db = () => t.appDb;
@@ -18,7 +23,7 @@ const EXPECTED_COLUMNS: Record<ReportName, string[]> = {
   joiners_leavers: ["type", "date", "employeeNo", "employeeName", "department"],
   leave_summary: ["department", "leaveType", "taken", "pending"],
   leave_balances: ["employeeNo", "employeeName", "department", "leaveType", "entitled", "carried", "adjusted", "taken", "pending", "available"],
-  probation_due: ["employeeNo", "employeeName", "department", "joinedOn", "probationEndsOn"],
+  probation_due: ["employeeNo", "employeeName", "department", "joinedOn", "probationEndsOn", "overdue"],
   birthdays: ["dayOfMonth", "employeeNo", "employeeName", "department"],
 };
 
@@ -53,7 +58,7 @@ describe("hrm reports", () => {
       e3: await mk("E3", { fullName: "Sales Permanent", departmentId: sales, dob: "1992-06-01", probationEndsOn: addDays(todayIso, 5), confirmedOn: todayIso }),
       e4: await mk("E4", { fullName: "Sales Resigned", departmentId: sales, joinedOn: "2024-01-01", status: "resigned", leftOn: "2026-06-30", dob: "1980-05-09" }),
       e5: await mk("E5", { fullName: "=cmd|' /C calc'!A0", departmentId: eng, joinedOn: "2026-03-01", probationEndsOn: addDays(todayIso, 100) }),
-      e6: await mk("E6", { fullName: "No Department" }),
+      e6: await mk("E6", { fullName: "No Department", probationEndsOn: addDays(todayIso, -5) }),
     };
     await mkEmployee(t, otherTenantId, { employeeNo: "X1", fullName: "Zed Other", dob: "1990-05-20" });
 
@@ -121,6 +126,87 @@ describe("hrm reports", () => {
     });
   });
 
+  describe("second tenant fixtures: statuses, same-named types, half days, real role templates", () => {
+    let tid: string;
+    let ops: string;
+    let other: string;
+    let c1: string;
+    let c4: string;
+    let ownerC: RequestContext;
+    let hrC: RequestContext;
+    let sick1: string;
+    let sick2: string;
+
+    beforeAll(async () => {
+      const p = await provisionWithOwner(t, "Beta", "starter");
+      tid = p.tenantId;
+      ownerC = await ctxFor(t, p.ownerUserId, tid);
+      ops = await mkDepartment(t, tid, { name: "Ops" });
+      other = await mkDepartment(t, tid, { name: "Other" });
+      c1 = await mkEmployee(t, tid, { employeeNo: "C1", fullName: "Ops One", departmentId: ops });
+      await mkEmployee(t, tid, { employeeNo: "C2", fullName: "Ops Notice", departmentId: ops, status: "on_notice" });
+      const c3 = await mkEmployee(t, tid, { employeeNo: "C3", fullName: "Ops Left", departmentId: ops, status: "resigned", leftOn: "2026-09-30" });
+      c4 = await mkEmployee(t, tid, { employeeNo: "C4", fullName: "Other One", departmentId: other });
+      await asTenant(t.migratorDb, tid, (tx) => tx.update(departments).set({ headEmployeeId: c1 }).where(eq(departments.id, ops)));
+      sick1 = (await createLeaveType(ownerC, { name: "Sick", code: "SICK1", annualDays: 5, halfDayAllowed: true }, db())).id;
+      sick2 = (await createLeaveType(ownerC, { name: "Sick", code: "SICK2", annualDays: 5 }, db())).id;
+      const req = (employeeId: string, leaveTypeId: string, fromDate: string, days: number, extra: Partial<typeof leaveRequests.$inferInsert> = {}) =>
+        asTenant(t.migratorDb, tid, (tx) =>
+          tx.insert(leaveRequests).values({ tenantId: tid, employeeId, leaveTypeId, fromDate, toDate: fromDate, days: String(days), status: "approved", ...extra }),
+        );
+      await req(c1, sick1, "2026-03-02", 0.5, { halfDayPart: "first" });
+      await req(c1, sick1, "2026-03-09", 2);
+      await req(c1, sick2, "2026-03-10", 1);
+      await req(c4, sick2, "2026-03-11", 3);
+      void c3;
+      hrC = await ctxWithHrm(t, tid, ["hrm.report.read"]);
+    });
+
+    it("headcount keeps on_notice, and people who left later count as active on an earlier date", async () => {
+      const now = await getReport(hrC, "headcount", { asOf: todayIso }, db());
+      expect(now.rows.filter((r) => r.department === "Ops")).toEqual([
+        { department: "Ops", employmentType: "permanent", status: "active", count: 1 },
+        { department: "Ops", employmentType: "permanent", status: "on_notice", count: 1 },
+      ]);
+      expect(now.note).toBeUndefined();
+      expect(now.columns.find((c) => c.key === "status")!.label).toBe("Status");
+      const past = await getReport(hrC, "headcount", { asOf: "2026-06-01" }, db());
+      expect(past.rows.find((r) => r.department === "Ops" && r.status === "active")).toMatchObject({ count: 2 });
+      expect(past.columns.find((c) => c.key === "status")!.label).toBe("Status (approximate for past dates)");
+      expect(past.note).toMatch(/approximate/);
+      const csv = await respondWithReport(async () => hrC, "headcount", new URL("http://x/api?format=csv&asOf=2026-06-01"), db());
+      expect(await csv.text()).toContain("Status (approximate for past dates)");
+    });
+
+    it("leave_summary sums half days and never merges same-named leave types", async () => {
+      const r = await getReport(hrC, "leave_summary", { year: 2026 }, db());
+      expect(r.rows).toEqual([
+        { department: "Ops", leaveType: "Sick", taken: 2.5, pending: 0 },
+        { department: "Ops", leaveType: "Sick", taken: 1, pending: 0 },
+        { department: "Other", leaveType: "Sick", taken: 3, pending: 0 },
+      ]);
+      expect(sick1).not.toBe(sick2);
+    });
+
+    it("the real department_manager template sees only the department they head", async () => {
+      const { userId, membershipId } = await addMember(t, tid, ["department_manager"]);
+      await asTenant(t.migratorDb, tid, (tx) => tx.update(memberships).set({ employeeId: c1 }).where(eq(memberships.id, membershipId)));
+      const mgr = await ctxFor(t, userId, tid);
+      const r = await getReport(mgr, "headcount", { asOf: "2026-12-31" }, db());
+      expect(new Set(r.rows.map((x) => x.department))).toEqual(new Set(["Ops"]));
+      const sum = await getReport(mgr, "leave_summary", { year: 2026 }, db());
+      expect(sum.rows.map((x) => x.department)).toEqual(["Ops", "Ops"]);
+      expect(await rejection(getReport(mgr, "birthdays", {}, db()))).toBeInstanceOf(NotFoundError);
+    });
+
+    it("the real employee template cannot run reports", async () => {
+      const { userId, membershipId } = await addMember(t, tid, ["employee"]);
+      await asTenant(t.migratorDb, tid, (tx) => tx.update(memberships).set({ employeeId: c4 }).where(eq(memberships.id, membershipId)));
+      const emp = await ctxFor(t, userId, tid);
+      expect(await rejection(getReport(emp, "headcount", {}, db()))).toBeInstanceOf(ForbiddenError);
+    });
+  });
+
   describe("leave reports", () => {
     it("leave_summary sums approved and pending days per department and type for the year", async () => {
       const r = await getReport(hr, "leave_summary", { year: "2026" }, db());
@@ -147,10 +233,12 @@ describe("hrm reports", () => {
   });
 
   describe("probation_due", () => {
-    it("lists unconfirmed probations ending inside the window", async () => {
-      expect(names(await getReport(hr, "probation_due", {}, db()))).toEqual(["Eng Contract"]);
-      expect(names(await getReport(hr, "probation_due", { withinDays: 5 }, db()))).toEqual([]); // e3 is confirmed
-      expect(names(await getReport(hr, "probation_due", { withinDays: 90 }, db()))).toEqual(["Eng Contract", "Eng Permanent"]);
+    it("lists unconfirmed probations ending inside the window, plus overdue ones first and flagged", async () => {
+      const def = await getReport(hr, "probation_due", {}, db());
+      expect(names(def)).toEqual(["No Department", "Eng Contract"]);
+      expect(def.rows.map((r) => r.overdue)).toEqual(["Yes", "No"]);
+      expect(names(await getReport(hr, "probation_due", { withinDays: 5 }, db()))).toEqual(["No Department"]); // e3 is confirmed
+      expect(names(await getReport(hr, "probation_due", { withinDays: 90 }, db()))).toEqual(["No Department", "Eng Contract", "Eng Permanent"]);
     });
     it("bounds withinDays to 1..90", async () => {
       for (const withinDays of [0, 91, "x", 1.5]) {
@@ -305,6 +393,28 @@ describe("hrm reports", () => {
       expect([...bytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
       const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
       expect(text).toBe("\uFEFFEvent,Date,Employee no.,Name,Department\r\nJoined,2026-03-01,E5,'=cmd|' /C calc'!A0,Engineering\r\n");
+    });
+
+    it("refuses a CSV export over the row cap with REPORT_TOO_LARGE and no marker row; JSON keeps the flag", async () => {
+      const load = async () => hr;
+      const csv = await respondWithReport(load, "headcount", new URL("http://x/api?format=csv&asOf=2026-12-31"), db(), { maxRows: 2 });
+      expect(csv.status).toBe(400);
+      expect(csv.headers.get("content-type")).toContain("application/json");
+      const body = await csv.json();
+      expect(body.code).toBe("REPORT_TOO_LARGE");
+      expect(body.message).toBe("This report has too many rows to export. Narrow the date range or filters.");
+      const js = await respondWithReport(load, "headcount", new URL("http://x/api?asOf=2026-12-31"), db(), { maxRows: 2 });
+      expect(js.status).toBe(200);
+      const j = await js.json();
+      expect(j.truncated).toBe(true);
+      expect(j.rows).toHaveLength(2);
+      const ok = await respondWithReport(load, "headcount", new URL("http://x/api?format=csv&asOf=2026-12-31"), db(), { maxRows: 4 });
+      expect(ok.status).toBe(200);
+    });
+
+    it("names the CSV with the tenant-local date", async () => {
+      const r = await get(hr, "headcount", "?format=csv");
+      expect(r.headers.get("content-disposition")).toBe(`attachment; filename="headcount-${todayIso.replaceAll("-", "")}.csv"`);
     });
 
     it("bad parameters are 400 with field messages; a bad format is 400", async () => {

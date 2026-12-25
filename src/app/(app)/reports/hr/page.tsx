@@ -119,6 +119,11 @@ export default async function HrReportsPage({
         )}
         {report && (
           <>
+            {report.note && (
+              <p role="note" className="text-sm text-muted-foreground">
+                {report.note}
+              </p>
+            )}
             {report.truncated && (
               <p role="status" className="text-sm text-muted-foreground">
                 This report is longer than {report.rows.length.toLocaleString("en-GB")} rows and has been cut. Narrow the filters to see the rest.

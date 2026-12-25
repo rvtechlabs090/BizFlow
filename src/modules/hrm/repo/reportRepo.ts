@@ -18,7 +18,7 @@ export async function headcountRows(tx: Tx, ctx: RequestContext, code: string, f
     sql`${employees.leftOn} > ${f.asOf}`,
     and(isNull(employees.leftOn), sql`${employees.status} not in ('resigned','terminated','retired')`),
   );
-  const status = sql<string>`case when ${employees.leftOn} > ${f.asOf} then 'active' else ${employees.status} end`;
+  const status = sql<string>`case when ${employees.leftOn} > ${f.asOf} and ${employees.status} in ('resigned','terminated','retired') then 'active' else ${employees.status} end`;
   const rows = await tx
     .select({ department: deptName, employmentType: employees.employmentType, status, count: sql<number>`count(*)::int` })
     .from(employees)
@@ -79,8 +79,8 @@ export async function leaveSummaryRows(tx: Tx, ctx: RequestContext, code: string
         lte(leaveRequests.fromDate, end),
       ),
     )
-    .groupBy(deptName, leaveTypes.name)
-    .orderBy(asc(deptName), asc(leaveTypes.name))
+    .groupBy(departments.id, leaveTypes.id)
+    .orderBy(asc(deptName), asc(leaveTypes.name), asc(leaveTypes.id), asc(departments.id))
     .limit(f.limit);
   return rows.map((r) => ({ ...r, taken: Number(r.taken), pending: Number(r.pending) }));
 }
@@ -123,6 +123,7 @@ export async function probationDueRows(tx: Tx, ctx: RequestContext, code: string
       department: deptName,
       joinedOn: employees.joinedOn,
       probationEndsOn: employees.probationEndsOn,
+      overdue: sql<string>`case when ${employees.probationEndsOn} < ${f.today} then 'Yes' else 'No' end`,
     })
     .from(employees)
     .leftJoin(departments, deptJoin)
@@ -132,7 +133,6 @@ export async function probationDueRows(tx: Tx, ctx: RequestContext, code: string
         f.departmentId ? eq(employees.departmentId, f.departmentId) : undefined,
         isNull(employees.confirmedOn),
         sql`${employees.status} not in ('resigned','terminated','retired')`,
-        gte(employees.probationEndsOn, f.today),
         lte(employees.probationEndsOn, f.until),
       ),
     )

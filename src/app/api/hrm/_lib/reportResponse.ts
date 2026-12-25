@@ -1,6 +1,7 @@
 import { ForbiddenError, NotFoundError, UnauthenticatedError, ValidationError } from "@/lib/errors";
 import { logger } from "@/lib/logger";
 import { getAppDb, type Db, type RequestContext } from "@/modules/core";
+import { friendlyMessage } from "../../../_lib/errorMessages";
 import { getReport, isReportName, toCsv } from "@/modules/hrm";
 
 const BASE = { "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store" } as const;
@@ -17,6 +18,7 @@ export async function respondWithReport(
   name: string,
   url: URL,
   db: Db = getAppDb(),
+  opts: { maxRows?: number } = {},
 ): Promise<Response> {
   let ctx: RequestContext;
   try {
@@ -33,9 +35,11 @@ export async function respondWithReport(
   const query: Record<string, string> = {};
   for (const [k, v] of url.searchParams) if (k !== "format" && !(k in query)) query[k] = v;
   try {
-    const report = await getReport(ctx, name, query, db);
+    const report = await getReport(ctx, name, query, db, opts);
     if (format !== "csv") return json(200, report);
-    const stamp = report.generatedAt.slice(0, 10).replaceAll("-", "");
+    // Never export a silently cut file and never add a marker row: refuse instead.
+    if (report.truncated) return json(400, { error: "Report too large", code: "REPORT_TOO_LARGE", message: friendlyMessage("REPORT_TOO_LARGE") });
+    const stamp = report.generatedOn.replaceAll("-", "");
     return new Response(toCsv(report.rows, report.columns), {
       status: 200,
       headers: {
