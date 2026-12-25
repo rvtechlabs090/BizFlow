@@ -58,7 +58,7 @@ export function createFieldCipher(config: FieldCipherConfig): FieldCipher {
         throw new Error("Invalid encrypted field format");
       }
       const key = keys.get(keyId);
-if (!key) throw new Error("Unknown key id for encrypted field");
+      if (!key) throw new Error("Unknown key id for encrypted field");
       try {
         const iv = Buffer.from(ivS, "base64url");
         const tag = Buffer.from(tagS, "base64url");

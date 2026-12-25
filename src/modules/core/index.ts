@@ -63,7 +63,6 @@ export {
 } from "./authz/catalog";
 export { roleTemplates, type RoleTemplate } from "./authz/roleTemplates";
 export { loadRequestContext } from "./tenancy/loadContext";
-export { updateTenantStatus } from "./tenancy/status";
 export {
   getPlatformRole,
   getTenantStatus,

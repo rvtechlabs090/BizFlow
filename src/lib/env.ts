@@ -59,7 +59,7 @@ const schema = z
   .superRefine((e, ctx) => {
     if (
       e.DATA_ENCRYPTION_KEYS_OLD &&
-      e.DATA_ENCRYPTION_KEY_ID in e.DATA_ENCRYPTION_KEYS_OLD
+      Object.hasOwn(e.DATA_ENCRYPTION_KEYS_OLD, e.DATA_ENCRYPTION_KEY_ID)
     ) {
       ctx.addIssue({
         code: "custom",

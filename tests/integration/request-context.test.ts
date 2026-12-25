@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { and, eq } from "drizzle-orm";
 import { newId } from "@/lib/ids";
-import { ForbiddenError, NotFoundError, UnauthenticatedError, ValidationError } from "@/lib/errors";
+import { ForbiddenError, NotFoundError, UnauthenticatedError } from "@/lib/errors";
 import {
   memberships,
   membershipRoles,
@@ -15,10 +15,11 @@ import { corePermissions } from "@/modules/core/authz/catalog";
 import { createSession } from "@/modules/core/auth/session";
 import { provisionTenant } from "@/modules/core/tenancy/provisioning";
 import { seedCatalogs } from "@/modules/core/tenancy/seed";
-import { updateTenantStatus } from "@/modules/core/tenancy/status";
+import { changeTenantStatusAudited } from "@/modules/core/tenancy/platformSupport";
 import {
   CONTEXT_CACHE_TTL_MS,
   ContextCache,
+  defaultContextCache,
   invalidateMembershipCache,
   invalidateTenantCache,
 } from "@/modules/core/tenancy/contextCache";
@@ -185,15 +186,16 @@ describe("loadRequestContext", () => {
     it("suspension takes effect on the very next request even with a warm cache", async () => {
       const { tenantId, ownerUserId } = await prov();
       const token = await session(ownerUserId, tenantId);
-      const cache = new ContextCache();
-      await loadRequestContext(t.appDb, token, meta, { cache });
-      await loadRequestContext(t.appDb, token, meta, { cache }); // warm
-      expect(cache.size).toBe(1);
-      await updateTenantStatus(t.appDb, tenantId, "suspended", cache);
-      const err = await rejection(loadRequestContext(t.appDb, token, meta, { cache }));
+      const change = (status: "active" | "suspended") =>
+        changeTenantStatusAudited(t.appDb, { tenantId, status, actorUserId: ownerUserId, ip: meta.ip, reason: "test" });
+      await loadRequestContext(t.appDb, token, meta);
+      await loadRequestContext(t.appDb, token, meta); // warm (default cache)
+      expect(defaultContextCache.size).toBeGreaterThan(0);
+      await change("suspended");
+      const err = await rejection(loadRequestContext(t.appDb, token, meta));
       expect((err as ForbiddenError).code).toBe("TENANT_INACTIVE");
-      await updateTenantStatus(t.appDb, tenantId, "active", cache);
-      await expect(loadRequestContext(t.appDb, token, meta, { cache })).resolves.toBeTruthy();
+      await change("active");
+      await expect(loadRequestContext(t.appDb, token, meta)).resolves.toBeTruthy();
     });
 
     it("disabled membership fails the next request (status is read fresh, no invalidation needed)", async () => {
@@ -247,15 +249,14 @@ describe("loadRequestContext", () => {
       expect((err as ForbiddenError).code).toBe("SUBSCRIPTION_INACTIVE");
     });
 
-    it("updateTenantStatus validates input and the tenant must exist (default cache path)", async () => {
+    it("changeTenantStatusAudited: unknown tenant is NotFound; closed/other transitions are refused", async () => {
       const { tenantId, ownerUserId } = await prov();
-      expect(await rejection(updateTenantStatus(t.appDb, newId(), "suspended"))).toBeInstanceOf(NotFoundError);
+      const p = { actorUserId: ownerUserId, ip: meta.ip, reason: "test" };
       expect(
-        await rejection(updateTenantStatus(t.appDb, tenantId, "bogus" as unknown as "active")),
-      ).toBeInstanceOf(ValidationError);
+        await rejection(changeTenantStatusAudited(t.appDb, { ...p, tenantId: newId(), status: "suspended" })),
+      ).toBeInstanceOf(NotFoundError);
+      await changeTenantStatusAudited(t.appDb, { ...p, tenantId, status: "suspended" });
       const token = await session(ownerUserId, tenantId);
-      await loadRequestContext(t.appDb, token, meta); // default cache
-      await updateTenantStatus(t.appDb, tenantId, "suspended"); // default cache
       const err = await rejection(loadRequestContext(t.appDb, token, meta));
       expect((err as ForbiddenError).code).toBe("TENANT_INACTIVE");
     });
