@@ -7,7 +7,11 @@ import {
   decideLeave,
   getEmployeeBalances,
   getMyBalances,
+  openLeaveYear,
   previewLeaveDays,
+  previewLeaveYear,
+  type LeaveYearPreview,
+  type LeaveYearResult,
   applyLeave,
   type LeaveDaysPreview,
 } from "@/modules/hrm";
@@ -98,7 +102,11 @@ export async function decideLeaveAction(_prev: FormState, fd: FormData): Promise
     { values, message: decision === "approve" ? "Request approved." : "Request rejected." },
   );
   if (r.ok) revalidateLeave();
-  return friendlyFailure(r);
+  const f = friendlyFailure(r);
+  if (!f.ok && f.code === "EMPLOYEE_EXITED") {
+    return { ...f, message: "This employee has left, so the request can no longer be approved. You can still reject it." };
+  }
+  return f;
 }
 
 export async function cancelLeaveAction(requestId: string): Promise<ActionResult> {
@@ -127,6 +135,23 @@ export async function adjustBalanceAction(_prev: FormState, fd: FormData): Promi
     },
     { values, message: "Balance adjusted." },
   );
+  if (r.ok) revalidateLeave();
+  return friendlyFailure(r);
+}
+
+const yearOf = (v: unknown) => Number(String(v).slice(0, 4));
+
+/** Read-only plan for opening a leave year (needs `hrm.leave.manage` at all scope; the service checks). */
+export async function previewLeaveYearAction(year: number): Promise<ActionResult<LeaveYearPreview>> {
+  const ctx = await getCtxOrRedirect();
+  const y = yearOf(year);
+  return friendlyFailure(await runAction<LeaveYearPreview>(() => previewLeaveYear(ctx, y)));
+}
+
+export async function openLeaveYearAction(year: number): Promise<ActionResult<LeaveYearResult>> {
+  const ctx = await getCtxOrRedirect();
+  const y = yearOf(year);
+  const r = await runAction<LeaveYearResult>(async () => openLeaveYear(ctx, y));
   if (r.ok) revalidateLeave();
   return friendlyFailure(r);
 }

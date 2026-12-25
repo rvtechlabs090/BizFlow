@@ -1,0 +1,1 @@
+ALTER TABLE "approval_steps" ALTER COLUMN "actor_user_id" DROP NOT NULL;

@@ -4,10 +4,11 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { assertModule, assertPermission } from "@/modules/core";
-import { getEmployeeBalances, listEmployees } from "@/modules/hrm";
+import { currentLeaveDate, getEmployeeBalances, listEmployees } from "@/modules/hrm";
 import { orForbidden } from "../../../_lib/forbidden";
 import { firstParam } from "../../../_lib/form";
 import { getCtxOrRedirect } from "../../../_lib/getCtxOrRedirect";
+import { OpenYearCard } from "../_components/OpenYearCard";
 import { AdjustDialog } from "../_components/AdjustDialog";
 import { formatDays, isUuid } from "../_components/helpers";
 
@@ -34,6 +35,7 @@ export default async function BalancesPage({ searchParams }: { searchParams: Pro
     const balances = employeeId && canRead ? await getEmployeeBalances(ctx, employeeId, year) : [];
     const chosen = people.find((p) => p.id === employeeId);
     const shownYear = balances[0]?.year ?? year;
+    const currentYear = canManage ? Number((await currentLeaveDate(ctx)).slice(0, 4)) : 0;
     const name = chosen?.fullName ?? "this employee";
 
     return (
@@ -46,6 +48,7 @@ export default async function BalancesPage({ searchParams }: { searchParams: Pro
             ? "Choose an employee to see their balances and adjust them. Every adjustment needs a note and is recorded in the audit log."
             : "Choose an employee to see their balances. Only HR can adjust them."}
         </p>
+        {canManage && <OpenYearCard currentYear={currentYear} />}
         {!canRead && <p className="text-sm text-muted-foreground">You can adjust balances but need permission to read leave to view them.</p>}
         {people.length >= 100 && <p className="text-sm text-muted-foreground">Showing the first 100 employees. Search by name or number to find others.</p>}
         {!canList && <p className="text-sm text-muted-foreground">You need permission to read employees to pick someone from this page.</p>}

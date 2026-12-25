@@ -141,3 +141,9 @@ export {
   type MonthNonWorkingDays,
 } from "./service/leaveCalendar";
 // --- end Leave calendar ---
+
+
+// --- Leave year and events (Phase 2B Task 6) ---
+export { previewLeaveYear, openLeaveYear, type LeaveYearPreview, type LeaveYearResult } from "./service/leaveBalances";
+export { registerHrmEventHandlers } from "./service/leaveHandlers";
+// --- end Leave year and events ---
