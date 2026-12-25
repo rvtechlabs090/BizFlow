@@ -126,6 +126,7 @@ export { validateUpload, type UploadKind } from "./files/validateUpload";
 export {
   withUploadedFile,
   readStoredFile,
+  listStoredFileMeta,
   detachFile,
   discardStoredBytes,
   type StoredFile,

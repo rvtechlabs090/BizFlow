@@ -2,14 +2,16 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import { NotFoundError } from "@/lib/errors";
 import { assertModule, assertPermission } from "@/modules/core";
-import { getEmployee, listEmploymentHistory, type EmployeeDetail } from "@/modules/hrm";
+import { getEmployee, listDocuments, listEmploymentHistory, type EmployeeDetail } from "@/modules/hrm";
 import { orForbidden } from "../../../_lib/forbidden";
 import { getCtxOrRedirect } from "../../../_lib/getCtxOrRedirect";
+import { Documents } from "./_components/Documents";
+import { PhotoUpload } from "./_components/PhotoUpload";
 import { EmergencyContacts } from "../_components/EmergencyContacts";
 import { HistoryList } from "../_components/HistoryList";
 import { formatIsoDate, humanize, isUuid, maskAccount } from "../_components/helpers";
@@ -83,6 +85,14 @@ export default async function EmployeePage({ params }: { params: Promise<{ id: s
       assertPermission(ctx, "hrm.employee.read");
       const e = await getEmployee(ctx, id);
       const history = await listEmploymentHistory(ctx, id);
+      const canReadDocs = ctx.permissions.has("hrm.document.read");
+      const documents = canReadDocs ? await listDocuments(ctx, id).catch((err) => (err instanceof NotFoundError ? [] : Promise.reject(err))) : [];
+      const docScope = ctx.permissions.get("hrm.document.manage");
+      const canManageDocs =
+        docScope === "all" ||
+        (docScope === "department" && !!e.departmentId && !!ctx.departmentIds?.includes(e.departmentId)) ||
+        (docScope === "branch" && !!e.branchId && !!ctx.branchIds?.includes(e.branchId)) ||
+        (docScope === "own" && ctx.employeeId === e.id);
       const exited = EXITED.includes(e.status);
       const canUpdate = ctx.permissions.has("hrm.employee.update");
       const initials = `${e.firstName.charAt(0)}${e.lastName.charAt(0)}`.toUpperCase();
@@ -90,8 +100,8 @@ export default async function EmployeePage({ params }: { params: Promise<{ id: s
         <article className="grid gap-4" aria-labelledby="employee-heading">
           <header className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-4">
-              {/* Photo/Documents task replaces this fallback with the uploaded photo. */}
               <Avatar className="size-14">
+                {e.photoFileId && <AvatarImage src={`/api/hrm/employees/${e.id}/photo?v=${e.photoFileId}`} alt="" />}
                 <AvatarFallback>{initials}</AvatarFallback>
               </Avatar>
               <div className="grid gap-1">
@@ -140,6 +150,29 @@ export default async function EmployeePage({ params }: { params: Promise<{ id: s
           <Section id="emergency" title="Emergency contacts">
             <EmergencyContacts employeeId={e.id} contacts={e.emergencyContacts} canEdit={canUpdate && !exited} />
           </Section>
+
+          {/* Photos and documents (Task 8) */}
+          {(canUpdate && !exited) || canReadDocs ? (
+            <Section id="documents" title="Photo and documents">
+              {canUpdate && !exited && <PhotoUpload employeeId={e.id} hasPhoto={!!e.photoFileId} />}
+              {canReadDocs && (
+                <Documents
+                  employeeId={e.id}
+                  canManage={canManageDocs}
+                  documents={documents.map((d) => ({
+                    id: d.id,
+                    type: d.type,
+                    title: d.title,
+                    fileName: d.fileName,
+                    size: d.size,
+                    visibleToEmployee: d.visibleToEmployee,
+                    createdAt: d.createdAt.toISOString(),
+                  }))}
+                />
+              )}
+            </Section>
+          ) : null}
+          {/* end Photos and documents */}
 
           {/* Later tasks append sections here as components: Photo and documents, Lifecycle, Login access. */}
         </article>

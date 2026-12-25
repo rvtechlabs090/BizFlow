@@ -5,7 +5,7 @@ import { newId } from "@/lib/ids";
 import { getAppDb, type Db, type Tx } from "../db/client";
 import type { RequestContext } from "../tenancy/context";
 import { withTenant } from "../tenancy/withTenant";
-import { deleteFile, findFile, insertFile, type FileRow } from "./repo/fileRepo";
+import { deleteFile, findFile, findFiles, insertFile, type FileRow } from "./repo/fileRepo";
 import { getFileStorage, type FileStorage } from "./storage";
 import { validateUpload, type UploadKind } from "./validateUpload";
 
@@ -92,6 +92,11 @@ export async function readStoredFile(
     throw new NotFoundError();
   }
   return { file: toStored(row), data };
+}
+
+/** Metadata (no bytes) of the visible files among `ids`. */
+export async function listStoredFileMeta(tx: Tx, ids: string[]): Promise<StoredFile[]> {
+  return (await findFiles(tx, ids)).map(toStored);
 }
 
 /** Deletes the row and returns its storage key; run `discardStoredBytes` after commit. */

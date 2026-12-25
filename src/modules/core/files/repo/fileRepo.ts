@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import type { Tx } from "../../db/client";
 import { files } from "../../db/schema";
 
@@ -20,4 +20,9 @@ export async function findFile(tx: Tx, id: string): Promise<FileRow | undefined>
 export async function deleteFile(tx: Tx, id: string): Promise<FileRow | undefined> {
   const [r] = await tx.delete(files).where(eq(files.id, id)).returning();
   return r;
+}
+
+export async function findFiles(tx: Tx, ids: string[]): Promise<FileRow[]> {
+  if (ids.length === 0) return [];
+  return tx.select().from(files).where(inArray(files.id, ids));
 }

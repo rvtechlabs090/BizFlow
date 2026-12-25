@@ -39,3 +39,15 @@ export { hrmContextEnricher } from "./service/contextEnricher";
 export { previewEmployeeImport, commitEmployeeImport, getEmployeeImportTemplate, type ImportPreview } from "./service/import";
 export { IMPORT_MAX_BYTES, IMPORT_MAX_ROWS } from "./validation/importSchema";
 // --- end CSV import ---
+// --- Photos and documents (Phase 2A Task 8) ---
+export {
+  setEmployeePhoto,
+  removeEmployeePhoto,
+  openEmployeePhoto,
+  uploadDocument,
+  listDocuments,
+  openDocument,
+  deleteDocument,
+  type EmployeeDocument,
+} from "./service/documents";
+// --- end Photos and documents ---
