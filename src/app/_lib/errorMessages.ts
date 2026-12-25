@@ -29,6 +29,9 @@ const MESSAGES: Readonly<Record<string, string>> = {
   EMPLOYEE_EXITED: "This employee has left, so the record can no longer be edited.",
   MANAGER_DEPTH: "That manager choice would make the reporting chain longer than 20 levels.",
   LAST_DAY_IN_FUTURE: "The last working day has not been reached yet. Complete the exit on or after that day.",
+  SELF_LINK_CHANGE: "You cannot change the employee link on your own login. Ask another administrator.",
+  EMPLOYEE_ALREADY_LINKED: "This employee is already linked to a login. Unlink it first.",
+  LOGIN_ALREADY_LINKED: "That login is already linked to another employee. Unlink it there first.",
   MANAGER_CYCLE: "That manager choice would create a reporting loop or a chain that is too long.",
 };
 

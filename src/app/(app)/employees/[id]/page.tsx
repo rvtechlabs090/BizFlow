@@ -5,9 +5,9 @@ import type { ReactNode } from "react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
-import { NotFoundError } from "@/lib/errors";
-import { assertModule, assertPermission } from "@/modules/core";
-import { getEmployee, listDocuments, listEmploymentHistory, listLifecycleCases, type EmployeeDetail, type LifecycleCase } from "@/modules/hrm";
+import { ForbiddenError, NotFoundError } from "@/lib/errors";
+import { assertModule, assertPermission, listRoles } from "@/modules/core";
+import { getEmployee, getEmployeeLoginState, listDocuments, listEmploymentHistory, listLifecycleCases, type EmployeeDetail, type EmployeeLoginState, type LifecycleCase } from "@/modules/hrm";
 import { orForbidden } from "../../../_lib/forbidden";
 import { getCtxOrRedirect } from "../../../_lib/getCtxOrRedirect";
 import { Documents } from "./_components/Documents";
@@ -16,6 +16,7 @@ import { EmergencyContacts } from "../_components/EmergencyContacts";
 import { HistoryList } from "../_components/HistoryList";
 import { formatIsoDate, humanize, isUuid, maskAccount } from "../_components/helpers";
 import { Lifecycle } from "./_components/Lifecycle";
+import { LoginAccess } from "./_components/LoginAccess";
 
 export const metadata: Metadata = { title: "Employee" };
 
@@ -105,6 +106,20 @@ export default async function EmployeePage({ params }: { params: Promise<{ id: s
         }
       }
       const canUpdate = ctx.permissions.has("hrm.employee.update");
+      // Login access (Task 10): hide the section (never 404 the page) when scope or core permissions do not allow it.
+      let login: EmployeeLoginState | null = null;
+      let inviteRoles: { id: string; name: string; description: string | null }[] | null = null;
+      if (canUpdate && ctx.permissions.has("core.user.manage")) {
+        try {
+          login = await getEmployeeLoginState(ctx, id);
+          if (!login.linked && !exited && ctx.permissions.has("core.user.invite")) {
+            inviteRoles = (await listRoles(ctx)).map((r) => ({ id: r.id, name: r.name, description: r.description }));
+          }
+        } catch (err) {
+          if (!(err instanceof NotFoundError) && !(err instanceof ForbiddenError)) throw err;
+          login = null;
+        }
+      }
       const initials = `${e.firstName.charAt(0)}${e.lastName.charAt(0)}`.toUpperCase();
       return (
         <article className="grid gap-4" aria-labelledby="employee-heading">
@@ -198,7 +213,19 @@ export default async function EmployeePage({ params }: { params: Promise<{ id: s
             </Section>
           )}
 
-          {/* Later tasks append sections here as components: Login access. */}
+          {/* Login access (Task 10) */}
+          {login && (
+            <Section id="login-access" title="Login access">
+              <LoginAccess
+                employeeId={e.id}
+                exited={exited}
+                linked={login.linked}
+                linkable={ctx.permissions.has("core.user.read") ? login.linkable : null}
+                roles={inviteRoles}
+              />
+            </Section>
+          )}
+          {/* end Login access */}
         </article>
       );
     });

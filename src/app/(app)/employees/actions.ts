@@ -9,11 +9,14 @@ import {
   confirmProbation,
   createEmployee,
   deleteDocument,
+    inviteEmployeeLogin,
+  linkEmployeeLogin,
   removeEmergencyContact,
   removeEmployeePhoto,
   setEmployeePhoto,
   startLifecycleCase,
   toggleChecklistItem,
+  unlinkEmployeeLogin,
   updateEmployee,
   uploadDocument,
 } from "@/modules/hrm";
@@ -293,3 +296,51 @@ export async function confirmProbationAction(_prev: FormState, fd: FormData): Pr
   return friendlyFailure(r);
 }
 // --- end Lifecycle ---
+
+// --- Login access (Phase 2A Task 10) ---
+export async function linkEmployeeLoginAction(_prev: FormState, fd: FormData): Promise<FormState> {
+  const ctx = await getCtxOrRedirect();
+  const employeeId = formString(fd, "employeeId", 64);
+  const membershipId = formString(fd, "membershipId", 64);
+  if (!isUuid(employeeId)) return notFoundFailure();
+  if (!isUuid(membershipId)) {
+    return friendlyFailure({ ok: false, message: "Choose a login to link.", fieldErrors: { membershipId: "Choose a login to link." } });
+  }
+  const r = await runAction(
+    async () => {
+      await linkEmployeeLogin(ctx, employeeId, membershipId);
+    },
+    { message: "Login linked." },
+  );
+  if (r.ok) revalidatePath(`/employees/${employeeId}`);
+  return friendlyFailure(r);
+}
+
+/** Called from a ConfirmDialog (client). */
+export async function unlinkEmployeeLoginAction(employeeId: string): Promise<ActionResult> {
+  const ctx = await getCtxOrRedirect();
+  const eid = String(employeeId).slice(0, 64);
+  if (!isUuid(eid)) return notFoundFailure();
+  const r = await runAction<undefined>(async () => {
+    await unlinkEmployeeLogin(ctx, eid);
+  });
+  if (r.ok) revalidatePath(`/employees/${eid}`);
+  return friendlyFailure(r);
+}
+
+export async function inviteEmployeeLoginAction(_prev: FormState, fd: FormData): Promise<FormState> {
+  const ctx = await getCtxOrRedirect();
+  const employeeId = formString(fd, "employeeId", 64);
+  if (!isUuid(employeeId)) return notFoundFailure();
+  const email = formString(fd, "email", 400).trim();
+  const roleIds = fd.getAll("roleIds").filter((v): v is string => typeof v === "string").slice(0, 50);
+  const r = await runAction(
+    async () => {
+      await inviteEmployeeLogin(ctx, employeeId, { email, roleIds });
+    },
+    { values: { email }, message: "Invitation sent." },
+  );
+  if (r.ok) revalidatePath(`/employees/${employeeId}`);
+  return friendlyFailure(r);
+}
+// --- end Login access ---

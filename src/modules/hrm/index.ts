@@ -63,3 +63,12 @@ export {
 } from "./service/lifecycle";
 export { CHECKLIST_TEMPLATES, type ChecklistItem, type CaseType } from "./validation/lifecycleSchemas";
 // --- end Lifecycle ---
+// --- Login access (Phase 2A Task 10) ---
+export {
+  linkEmployeeLogin,
+  unlinkEmployeeLogin,
+  inviteEmployeeLogin,
+  getEmployeeLoginState,
+  type EmployeeLoginState,
+} from "./service/loginLink";
+// --- end Login access ---
