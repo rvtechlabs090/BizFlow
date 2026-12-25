@@ -1,0 +1,153 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import type { ReactNode } from "react";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { Badge } from "@/components/ui/badge";
+import { buttonVariants } from "@/components/ui/button";
+import { NotFoundError } from "@/lib/errors";
+import { assertModule, assertPermission } from "@/modules/core";
+import { getEmployee, listEmploymentHistory, type EmployeeDetail } from "@/modules/hrm";
+import { orForbidden } from "../../../_lib/forbidden";
+import { getCtxOrRedirect } from "../../../_lib/getCtxOrRedirect";
+import { EmergencyContacts } from "../_components/EmergencyContacts";
+import { HistoryList } from "../_components/HistoryList";
+import { formatIsoDate, humanize, isUuid, maskAccount } from "../_components/helpers";
+
+export const metadata: Metadata = { title: "Employee" };
+
+const EXITED = ["resigned", "terminated", "retired"];
+
+function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
+  return (
+    <section aria-labelledby={`${id}-heading`} className="grid gap-3 rounded-xl border p-4">
+      <h2 id={`${id}-heading`} className="text-lg font-medium">
+        {title}
+      </h2>
+      {children}
+    </section>
+  );
+}
+
+function Facts({ items }: { items: [string, ReactNode][] }) {
+  return (
+    <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
+      {items.map(([k, v]) => (
+        <div key={k} className="grid gap-0.5">
+          <dt className="text-xs text-muted-foreground">{k}</dt>
+          <dd className="text-sm">{v}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+const orNotSet = (v: string | null | undefined) => v || "Not set";
+
+function Overview({ e }: { e: EmployeeDetail }) {
+  const hidden = <span className="text-muted-foreground">Hidden</span>;
+  const sens = (v: string | null, fmt: (s: string | null) => ReactNode = orNotSet) => (e.sensitiveHidden ? hidden : fmt(v));
+  return (
+    <Section id="overview" title="Overview">
+      <Facts
+        items={[
+          ["Email", orNotSet(e.email)],
+          ["Phone", orNotSet(e.phone)],
+          ["Address", orNotSet(e.address)],
+          ["Gender", e.gender ? humanize(e.gender) : "Not set"],
+          ["Marital status", e.maritalStatus ? humanize(e.maritalStatus) : "Not set"],
+        ]}
+      />
+      <h3 className="mt-2 text-sm font-medium">Sensitive details</h3>
+      <Facts
+        items={[
+          ["NIC", sens(e.nic)],
+          ["Date of birth", sens(e.dob, formatIsoDate)],
+          ["Bank name", sens(e.bankName)],
+          ["Bank branch", sens(e.bankBranch)],
+          ["Bank account", sens(e.bankAccountNo, maskAccount)],
+        ]}
+      />
+    </Section>
+  );
+}
+
+export default async function EmployeePage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  if (!isUuid(id)) notFound();
+  const ctx = await getCtxOrRedirect();
+  let page: Awaited<ReturnType<typeof orForbidden>>;
+  try {
+    page = await orForbidden(async () => {
+      assertModule(ctx, "hrm");
+      assertPermission(ctx, "hrm.employee.read");
+      const e = await getEmployee(ctx, id);
+      const history = await listEmploymentHistory(ctx, id);
+      const exited = EXITED.includes(e.status);
+      const canUpdate = ctx.permissions.has("hrm.employee.update");
+      const initials = `${e.firstName.charAt(0)}${e.lastName.charAt(0)}`.toUpperCase();
+      return (
+        <article className="grid gap-4" aria-labelledby="employee-heading">
+          <header className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-4">
+              {/* Photo/Documents task replaces this fallback with the uploaded photo. */}
+              <Avatar className="size-14">
+                <AvatarFallback>{initials}</AvatarFallback>
+              </Avatar>
+              <div className="grid gap-1">
+                <h1 id="employee-heading" className="text-2xl font-semibold tracking-tight">
+                  {e.fullName}
+                </h1>
+                <p className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+                  <span>{e.employeeNo}</span>
+                  <span>{e.designationTitle ?? "No designation"}</span>
+                  <span>{e.departmentName ?? "No department"}</span>
+                  <Badge variant={e.status === "active" ? "default" : e.status === "on_notice" ? "secondary" : "outline"}>
+                    {humanize(e.status)}
+                  </Badge>
+                </p>
+              </div>
+            </div>
+            <div className="flex gap-2">
+              <Link href="/employees" className={buttonVariants({ variant: "outline" })}>
+                Back to employees
+              </Link>
+              {canUpdate && !exited && (
+                <Link href={`/employees/${e.id}/edit`} className={buttonVariants()}>
+                  Edit
+                </Link>
+              )}
+            </div>
+          </header>
+
+          <Overview e={e} />
+
+          <Section id="job" title="Job and history">
+            <Facts
+              items={[
+                ["Employment type", humanize(e.employmentType)],
+                ["Joined", formatIsoDate(e.joinedOn)],
+                ["Probation ends", formatIsoDate(e.probationEndsOn)],
+                ["Confirmed", formatIsoDate(e.confirmedOn)],
+                ...(e.leftOn ? ([["Left", formatIsoDate(e.leftOn)]] as [string, ReactNode][]) : []),
+                ["Manager", orNotSet(e.managerName)],
+              ]}
+            />
+            <h3 className="mt-2 text-sm font-medium">History</h3>
+            <HistoryList entries={history} />
+          </Section>
+
+          <Section id="emergency" title="Emergency contacts">
+            <EmergencyContacts employeeId={e.id} contacts={e.emergencyContacts} canEdit={canUpdate && !exited} />
+          </Section>
+
+          {/* Later tasks append sections here as components: Photo and documents, Lifecycle, Login access. */}
+        </article>
+      );
+    });
+  } catch (err) {
+    if (err instanceof NotFoundError) notFound();
+    throw err;
+  }
+  return page;
+}
