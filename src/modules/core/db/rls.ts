@@ -34,6 +34,13 @@ export const rlsTables = [
   "employee_documents",
   "lifecycle_cases",
   "hrm_counters",
+  "hrm_settings",
+  "leave_types",
+  "leave_policies",
+  "leave_balances",
+  "leave_requests",
+  "holidays",
+  "approval_steps",
 ] as const satisfies readonly string[];
 
 const TENANT_EXPR =

@@ -65,6 +65,30 @@ const NAV: readonly NavDef[] = [
     module: "hrm",
     anyOf: ["hrm.designation.read"],
   },
+  {
+    key: "leave",
+    label: "Leave",
+    href: "/leave",
+    icon: "CalendarDays",
+    module: "hrm",
+    anyOf: ["hrm.leave.apply", "hrm.leave.read", "hrm.leave.approve", "hrm.leave.manage", "hrm.leave.type.manage"],
+  },
+  {
+    key: "holidays",
+    label: "Holidays",
+    href: "/holidays",
+    icon: "PartyPopper",
+    module: "hrm",
+    anyOf: ["hrm.holiday.read", "hrm.holiday.manage"],
+  },
+  {
+    key: "hr-reports",
+    label: "HR reports",
+    href: "/reports/hr",
+    icon: "ChartColumn",
+    module: "hrm",
+    anyOf: ["hrm.report.read"],
+  },
 ];
 
 /**

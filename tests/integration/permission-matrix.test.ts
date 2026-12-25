@@ -33,10 +33,18 @@ const GOLDEN_CODES = [
   "hrm.document.manage",
   "hrm.lifecycle.read",
   "hrm.lifecycle.manage",
+  "hrm.leave.apply",
+  "hrm.leave.read",
+  "hrm.leave.approve",
+  "hrm.leave.manage",
+  "hrm.leave.type.manage",
+  "hrm.holiday.read",
+  "hrm.holiday.manage",
+  "hrm.report.read",
 ];
 const CORE_CODES = GOLDEN_CODES.filter((c) => c.startsWith("core."));
 const HRM_CODES = GOLDEN_CODES.filter((c) => c.startsWith("hrm."));
-const SCOPED_HRM = ["hrm.employee.read", "hrm.employee.update", "hrm.document.read", "hrm.document.manage", "hrm.lifecycle.read", "hrm.lifecycle.manage"];
+const SCOPED_HRM = ["hrm.employee.read", "hrm.employee.update", "hrm.document.read", "hrm.document.manage", "hrm.lifecycle.read", "hrm.lifecycle.manage", "hrm.leave.read", "hrm.leave.approve", "hrm.leave.manage", "hrm.report.read"];
 
 // Phase 2A golden HRM grants per role (code -> scope); everything else denied. Hand-written.
 const GOLDEN_HRM: Record<string, Record<string, Scope>> = {
@@ -53,12 +61,44 @@ const GOLDEN_HRM: Record<string, Record<string, Scope>> = {
       "hrm.lifecycle.manage",
       "hrm.department.read",
       "hrm.designation.read",
+      "hrm.leave.apply",
+      "hrm.leave.read",
+      "hrm.holiday.read",
+      "hrm.report.read",
     ].map((c) => [c, "all" as Scope]),
   ),
-  department_manager: { "hrm.employee.read": "department", "hrm.department.read": "all", "hrm.designation.read": "all" },
-  employee: { "hrm.employee.read": "own", "hrm.document.read": "own", "hrm.department.read": "all", "hrm.designation.read": "all" },
-  payroll_manager: { "hrm.employee.read": "all", "hrm.employee.sensitive.read": "all" },
-  payroll_officer: { "hrm.employee.read": "all" },
+  department_manager: {
+    "hrm.employee.read": "department",
+    "hrm.department.read": "all",
+    "hrm.designation.read": "all",
+    "hrm.leave.apply": "all",
+    "hrm.leave.read": "department",
+    "hrm.leave.approve": "department",
+    "hrm.holiday.read": "all",
+    "hrm.report.read": "department",
+  },
+  employee: {
+    "hrm.employee.read": "own",
+    "hrm.document.read": "own",
+    "hrm.department.read": "all",
+    "hrm.designation.read": "all",
+    "hrm.leave.apply": "all",
+    "hrm.leave.read": "own",
+    "hrm.holiday.read": "all",
+  },
+  payroll_manager: {
+    "hrm.employee.read": "all",
+    "hrm.employee.sensitive.read": "all",
+    "hrm.holiday.read": "all",
+    "hrm.leave.read": "all",
+    "hrm.report.read": "all",
+  },
+  payroll_officer: {
+    "hrm.employee.read": "all",
+    "hrm.holiday.read": "all",
+    "hrm.leave.read": "all",
+    "hrm.report.read": "all",
+  },
 };
 const GOLDEN_TEMPLATE_KEYS = [
   "owner",

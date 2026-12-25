@@ -162,6 +162,9 @@ describe("loadRequestContext", () => {
           ["hrm.designation.read", "all"],
           ["hrm.document.read", "own"],
           ["hrm.employee.read", "own"],
+          ["hrm.holiday.read", "all"],
+          ["hrm.leave.apply", "all"],
+          ["hrm.leave.read", "own"],
         ].sort(),
       );
     });
@@ -324,6 +327,9 @@ describe("loadRequestContext", () => {
         "hrm.designation.read",
         "hrm.document.read",
         "hrm.employee.read",
+        "hrm.holiday.read",
+        "hrm.leave.apply",
+        "hrm.leave.read",
       ]);
     });
 

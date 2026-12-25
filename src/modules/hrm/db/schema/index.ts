@@ -3,3 +3,7 @@ export * from "./org";
 export * from "./people";
 export * from "./lifecycle";
 export * from "./counters";
+export * from "./leave";
+export * from "./holidays";
+export * from "./settings";
+export * from "./approvals";

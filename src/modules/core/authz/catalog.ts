@@ -60,6 +60,14 @@ export const hrmPermissions = Object.freeze([
   hrm("hrm.document.manage", true, "Upload and delete employee documents"),
   hrm("hrm.lifecycle.read", true, "View onboarding and exit cases"),
   hrm("hrm.lifecycle.manage", true, "Manage onboarding, resignation and termination"),
+  hrm("hrm.leave.apply", false, "Apply for leave (own record)"),
+  hrm("hrm.leave.read", true, "View leave requests and balances"),
+  hrm("hrm.leave.approve", true, "Approve or reject leave requests"),
+  hrm("hrm.leave.manage", true, "Apply on behalf, cancel any leave, adjust balances and open the leave year"),
+  hrm("hrm.leave.type.manage", false, "Manage leave types, entitlement policies and leave settings"),
+  hrm("hrm.holiday.read", false, "View the holiday calendar"),
+  hrm("hrm.holiday.manage", false, "Manage the holiday calendar"),
+  hrm("hrm.report.read", true, "View HR reports"),
 ].map((p) => Object.freeze(p))) satisfies readonly PermissionDef[];
 
 /**
