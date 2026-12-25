@@ -11,7 +11,7 @@ import { acceptInvitation, inviteUser } from "@/modules/core/users/service/invit
 import { ContextCache } from "@/modules/core/tenancy/contextCache";
 import { ctxFor as realCtxFor } from "./helpers/ctx";
 import { ALL_CODES, addMember, auditRows, ctxFor, mkEmployee, provision, roleIdByKey } from "./helpers/membersFixture";
-import { asTenant, createTestDatabase, rejection, type TestDatabase } from "./helpers/db";
+import { asTenant, createTestDatabase, pgCode, rejection, type TestDatabase } from "./helpers/db";
 
 const STRONG = "purple monkey dishwasher";
 const tokenOf = (text: string) => new URL(/https?:\/\/\S+/.exec(text)![0]).searchParams.get("token")!;
@@ -187,7 +187,7 @@ describe("invitation employee reference (FK present)", () => {
       const err = await rejection(
         inviteUser(p.ownerCtx, createMemoryMailer(), { email: "ghost@example.com", roleIds, employeeId }, t.appDb),
       );
-      expect(err).toBeDefined();
+      expect(pgCode(err)).toBe("23503");
     }
     const rows = await asTenant(t.migratorDb, p.tenantId, (tx) => tx.select().from(invitations));
     expect(rows).toHaveLength(0);

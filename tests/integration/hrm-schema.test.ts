@@ -5,7 +5,15 @@ import { sql } from "drizzle-orm";
 import { newId } from "@/lib/ids";
 import { branches, files, invitations, memberships, tenants, users } from "@/modules/core/db/schema";
 import { findRlsProblems, rlsTables } from "@/modules/core/db/rls";
-import { departments, employees } from "@/modules/hrm/db/schema";
+import {
+  departments,
+  designations,
+  employeeDocuments,
+  employeeEmergencyContacts,
+  employees,
+  employmentHistory,
+  lifecycleCases,
+} from "@/modules/hrm/db/schema";
 import { asTenant, createTestDatabase, pgCode, rejection, type TestDatabase } from "./helpers/db";
 
 const FK_VIOLATION = "23503";
@@ -139,6 +147,46 @@ describe("hrm schema", () => {
       }),
     );
     expect(pgCode(await rejection(insertEmp(A, { photoFileId: fileB })))).toBe(FK_VIOLATION);
+  });
+
+  it("parent, head, reports-to and child-table FKs reject rows of another tenant", async () => {
+    const deptB = newId();
+    const desigB = newId();
+    const empB = emp(B);
+    await asTenant(t.migratorDb, B, async (tx) => {
+      await tx.insert(departments).values({ id: deptB, tenantId: B, name: `PB-${newId()}` });
+      await tx.insert(designations).values({ id: desigB, tenantId: B, title: `DB-${newId()}` });
+      await tx.insert(employees).values(empB);
+    });
+    const inA = (fn: Parameters<typeof asTenant>[2]) => asTenant(t.migratorDb, A, fn);
+    const fk = async (p: Promise<unknown>) => expect(pgCode(await rejection(p))).toBe(FK_VIOLATION);
+    await fk(inA((tx) => tx.insert(departments).values({ tenantId: A, name: `x-${newId()}`, parentId: deptB })));
+    await fk(inA((tx) => tx.insert(departments).values({ tenantId: A, name: `y-${newId()}`, headEmployeeId: empB.id })));
+    await fk(inA((tx) => tx.insert(designations).values({ tenantId: A, title: `z-${newId()}`, reportsToDesignationId: desigB })));
+    await fk(inA((tx) => tx.insert(employees).values(emp(A, { designationId: desigB }) as typeof employees.$inferInsert)));
+    await fk(inA((tx) => tx.insert(employeeEmergencyContacts).values({ tenantId: A, employeeId: empB.id, name: "n", relationship: "r", phone: "1" })));
+    await fk(inA((tx) => tx.insert(employmentHistory).values({ tenantId: A, employeeId: empB.id, effectiveOn: "2026-01-01", changeType: "join" })));
+    await fk(inA((tx) => tx.insert(lifecycleCases).values({ tenantId: A, employeeId: empB.id, type: "onboarding" })));
+    const fileA = newId();
+    await asTenant(t.migratorDb, A, (tx) =>
+      tx.insert(files).values({ id: fileA, tenantId: A, storageKey: `k-${fileA}`, originalName: "d.pdf", mime: "application/pdf", size: 1, sha256: "0".repeat(64) }),
+    );
+    await fk(inA((tx) => tx.insert(employeeDocuments).values({ tenantId: A, employeeId: empB.id, type: "other", fileId: fileA, title: "t" })));
+  });
+
+  it("history change_type, document type and lifecycle type/status CHECKs reject invalid values", async () => {
+    const e = emp(A);
+    const fileA = newId();
+    await asTenant(t.migratorDb, A, async (tx) => {
+      await tx.insert(employees).values(e);
+      await tx.insert(files).values({ id: fileA, tenantId: A, storageKey: `k-${fileA}`, originalName: "d.pdf", mime: "application/pdf", size: 1, sha256: "0".repeat(64) });
+    });
+    const inA = (fn: Parameters<typeof asTenant>[2]) => asTenant(t.migratorDb, A, fn);
+    const bad = async (p: Promise<unknown>) => expect(pgCode(await rejection(p))).toBe(CHECK_VIOLATION);
+    await bad(inA((tx) => tx.insert(employmentHistory).values({ tenantId: A, employeeId: e.id, effectiveOn: "2026-01-01", changeType: "bogus" as never })));
+    await bad(inA((tx) => tx.insert(employeeDocuments).values({ tenantId: A, employeeId: e.id, type: "bogus" as never, fileId: fileA, title: "t" })));
+    await bad(inA((tx) => tx.insert(lifecycleCases).values({ tenantId: A, employeeId: e.id, type: "bogus" as never })));
+    await bad(inA((tx) => tx.insert(lifecycleCases).values({ tenantId: A, employeeId: e.id, type: "onboarding", status: "bogus" as never })));
   });
 
   it("same-tenant references are accepted", async () => {

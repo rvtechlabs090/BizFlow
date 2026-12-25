@@ -273,9 +273,15 @@ describe("seed catalogs and tenant provisioning", () => {
       expect((await permsOf(a.tenantId, "employee")).map((p) => p.permissionCode)).toContain(
         "core.audit.read",
       );
-      expect((await permsOf(b.tenantId, "employee")).map((p) => p.permissionCode)).not.toContain(
-        "core.audit.read",
-      );
+      const bCodes = (await permsOf(b.tenantId, "employee")).map((p) => p.permissionCode);
+      expect(bCodes).not.toContain("core.audit.read");
+      expect([...bCodes].sort()).toEqual([
+        "core.dashboard.read",
+        "hrm.department.read",
+        "hrm.designation.read",
+        "hrm.document.read",
+        "hrm.employee.read",
+      ]);
     });
 
     it("tenant B's context sees none of tenant A's provisioned rows", async () => {
