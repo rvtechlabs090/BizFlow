@@ -27,3 +27,11 @@ export async function departmentScopeForEmployee(
   const ids = r.rows.map((x) => x.id).filter((x): x is string => !!x);
   return { departmentIds: ids, branchId: r.rows[0]?.branch_id ?? null };
 }
+
+/** True when the employee has left (resigned, terminated or retired). */
+export async function employeeHasExited(tx: Tx, employeeId: string): Promise<boolean> {
+  const r = await tx.execute(
+    sql`select 1 from employees where id = ${employeeId} and status in ('resigned', 'terminated', 'retired') limit 1`,
+  );
+  return r.rows.length > 0;
+}

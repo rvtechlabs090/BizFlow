@@ -7,6 +7,7 @@ import { defaultContextCache } from "@/modules/core/tenancy/contextCache";
 import { seedCatalogs } from "@/modules/core/tenancy/seed";
 import { departments, employees } from "@/modules/hrm/db/schema";
 import { getEmployee, listEmployees, updateEmployee } from "@/modules/hrm/service/employees";
+import { completeLifecycleCase, startLifecycleCase } from "@/modules/hrm/service/lifecycle";
 import { deleteDepartment, updateDepartment } from "@/modules/hrm/service/departments";
 import { ctxFor } from "./helpers/ctx";
 import { mkDepartment, mkEmployee } from "./helpers/hrmFixtures";
@@ -130,15 +131,28 @@ describe("hrm department/branch scope via the context enricher", () => {
     }
   });
 
-  it("a terminated head still resolves departments; out-of-scope ids stay 404", async () => {
+  it("an exited head loses department/branch scope through the real cache; own-scope access to the own record stays", async () => {
     const { tenantId, mgr, ids } = await org();
-    await asTenant(t.migratorDb, tenantId, (tx) =>
-      tx.update(employees).set({ status: "terminated", leftOn: "2026-06-01" }).where(eq(employees.id, mgr)),
-    );
-    const c = await ctx(await member(tenantId, "department", mgr), tenantId);
-    expect(c.departmentIds).toHaveLength(3);
-    expect(await names(c)).toEqual(["InNorth", "InOps", "InSales", "Mgr"]);
-    expect(await rejection(getEmployee(c, ids.h, t.appDb))).toBeInstanceOf(NotFoundError);
+    const userId = await member(tenantId, "department", mgr);
+    const ownUserId = await member(tenantId, "own", ids.o);
+    const warm = await ctx(userId, tenantId);
+    expect(warm.departmentIds).toHaveLength(3);
+    expect(await names(warm)).toEqual(["InNorth", "InOps", "InSales", "Mgr"]);
+
+    // exit through the real service, which invalidates the tenant cache
+    const owner = await ownerCtx(tenantId);
+    const day = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Colombo" }).format(new Date());
+    const c = await startLifecycleCase(owner, mgr, { type: "resignation", lastWorkingDay: day, reason: "Moving" }, t.appDb);
+    await completeLifecycleCase(owner, c.id, {}, t.appDb);
+
+    const after = await ctx(userId, tenantId);
+    expect(after.employeeId).toBe(mgr);
+    expect(after.departmentIds).toEqual([]);
+    expect(after.branchIds).toEqual([]);
+    expect(await names(after)).toEqual([]);
+    expect(await rejection(getEmployee(after, ids.n, t.appDb))).toBeInstanceOf(NotFoundError);
+    expect((await getEmployee(await ctx(ownUserId, tenantId), ids.o, t.appDb)).fullName).toBe("InOps");
+
   });
 
   it("another tenant's departments never leak into the context, even with identical names", async () => {

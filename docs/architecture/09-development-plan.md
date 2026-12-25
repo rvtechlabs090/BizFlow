@@ -51,10 +51,10 @@ Also: proxy at `src/proxy.ts` (Next 16 replacement for middleware) with a nonce 
 ## Phase 2 · HRM — ~5–6 weeks
 Split into **2A (organisation and people)** and **2B (leave and reporting)**.
 
-### 2A · Organisation and people: **Done** (2026-12-25)
+### 2A · Organisation and people: **Implemented; final gate pending**
 Employee CRUD with IDs and history; departments; designations; documents & photos via `FileStorage` (local disk); lifecycle cases (onboarding, probation confirmation, resignation, termination, exit); employee-to-login link and invite; employee import (CSV) because migrating from spreadsheets is the first thing customers need; scope-aware access (department manager) through core's context-enricher registry. Reference: `docs/modules/hrm.md`; core additions in `docs/modules/core.md` (sections 3, 4, 12). Existing tenants get the new role grants with `npm run db:backfill-roles`.
 
-Gate result: department-manager scope proven by `tests/integration/hrm-scope.test.ts` and the e2e `tests/e2e/hr-flow.spec.ts`; no cross-tenant read of any HRM table (tenant-isolation harness extended); lint, typecheck, depcheck, unit, integration, build, RLS check and e2e green.
+Gate result: department-manager scope proven by `tests/integration/hrm-scope.test.ts` and the e2e `tests/e2e/hr-flow.spec.ts`; no cross-tenant read of any HRM table (tenant-isolation harness extended); the final gate (lint, typecheck, depcheck, unit, integration, build, RLS check, e2e) is pending.
 
 Rulings P1-P8 (HRM tables in the hrm module with hand-written core FKs; enrichers instead of core querying hrm; one login per employee and no self-link change; exit does not disable the login; rehire is a new record; import is atomic; PDF/image documents only; no hard delete) are recorded in `docs/modules/hrm.md` section 12.
 

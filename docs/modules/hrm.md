@@ -39,7 +39,7 @@ All codes have `moduleCode: "hrm"`. Only the ones marked scoped have `supportsSc
 | `hrm.designation.read` / `.manage` | no | Same for designations |
 | `hrm.employee.read` | yes | List and open employees |
 | `hrm.employee.create` | no | Create employees |
-| `hrm.employee.update` | yes | Edit employees, photo, emergency contacts, link logins (also needs `core.user.manage`) |
+| `hrm.employee.update` | yes | Edit employees, photo, emergency contacts, link logins (also needs `core.user.manage` and `hrm.employee.sensitive.read`) |
 | `hrm.employee.sensitive.read` | no | NIC, date of birth, bank details; NIC/DOB on import |
 | `hrm.employee.import` | no | CSV import |
 | `hrm.document.read` / `.manage` | yes | View / upload and delete documents |
@@ -85,7 +85,7 @@ Scope per permission is `all | branch | department | own`. The request context c
 | Employees | `listEmployees`, `getEmployee`, `createEmployee`, `updateEmployee`, `addEmergencyContact`, `removeEmergencyContact`, `listEmploymentHistory`, `nextEmployeeNumber` | `hrm.employee.read/create/update` (scoped) |
 | Photo and documents | `setEmployeePhoto`, `removeEmployeePhoto`, `openEmployeePhoto`, `uploadDocument`, `listDocuments`, `openDocument`, `deleteDocument` | photo: employee read/update; documents: `hrm.document.read/manage` (scoped) |
 | Lifecycle | `startLifecycleCase`, `toggleChecklistItem`, `completeLifecycleCase`, `cancelLifecycleCase`, `confirmProbation`, `listLifecycleCases` | `hrm.lifecycle.read/manage` (scoped) |
-| Login link | `linkEmployeeLogin`, `unlinkEmployeeLogin`, `inviteEmployeeLogin`, `getEmployeeLoginState` | `hrm.employee.update` on that employee **and** `core.user.manage` (invite also `core.user.invite`) |
+| Login link | `linkEmployeeLogin`, `unlinkEmployeeLogin`, `inviteEmployeeLogin`, `getEmployeeLoginState` | Link and invite: `hrm.employee.update` on that employee **and** `core.user.manage` **and** `hrm.employee.sensitive.read` (invite also `core.user.invite`). Unlink: `hrm.employee.update` and `core.user.manage` only. The `department_manager` and `employee` templates lack `sensitive.read`, so they cannot link or invite |
 | Import | `previewEmployeeImport`, `commitEmployeeImport`, `getEmployeeImportTemplate` | `hrm.employee.import` (+ see section 9) |
 | Context | `hrmContextEnricher` | registered in `src/app/_lib/bootstrap.ts` |
 
@@ -119,7 +119,7 @@ Case: `open -> completed | cancelled`. One open case per type per employee (`CAS
 - **Resignation / termination:** requires `last_working_day` (and optional notice date and reason); starting one sets the employee `on_notice`. Completing needs `last_working_day <= today` in the tenant timezone, otherwise `LAST_DAY_IN_FUTURE`. A resignation may complete as `resigned` or `retired`; a termination as `terminated`. Cancelling returns the employee to `active`.
 - **On exit completion** (one transaction): employee status and `left_on` set, an `exit` history row written, **every department the employee headed loses its head**, **all other open cases of the person are cancelled** (audited with reason `employee_exited`), and `EmployeeExited` is published. Direct reports are **not** reassigned automatically.
 - **Probation confirmation:** only for `employment_type = probation` (`NOT_ON_PROBATION`); `confirmed_on` between joined date and today; employment type becomes `permanent`.
-- **P4:** exiting does **not** disable the person's login (HR may need the final payslip later). The exit screen warns and links to Users; the event carries `membershipId`. Revisit in Phase 6/7.
+- **P4:** exiting does **not** disable the person's login (HR may need the final payslip later). The exit screen warns and links to Users; the event carries `membershipId`. Revisit in Phase 6/7. To limit what the still-enabled login can do, `hrmContextEnricher` returns no `departmentIds`/`branchIds` for an employee whose status is resigned, terminated or retired: department/branch-scoped access ends at exit, while `own` scope on their own record keeps working.
 
 ## 9. CSV import contract
 
@@ -132,7 +132,7 @@ Permission `hrm.employee.import`. Two steps over the same text: `previewEmployee
 - `department` / `designation` / `branch` are matched by name (case-insensitive). `manager_employee_no` may point at an existing employee or an **earlier row** of the file.
 - **Sensitive columns:** `nic` and `dob` need `hrm.employee.sensitive.read`; otherwise the row errors.
 - **Create missing:** unknown departments/designations are auto-created only when the caller ticks "create missing" **and** holds `hrm.department.manage` / `hrm.designation.manage` respectively; otherwise they are row errors.
-- **Duplicates** of `employee_no`, NIC or **email** are reported per row, against existing employees and earlier rows. Email uniqueness is enforced **by import only**; manual create/update does not enforce it.
+- **Duplicates** of `employee_no`, NIC or **email** are reported per row, against existing employees and earlier rows. Email uniqueness (case-insensitive) is enforced by import **and** by manual create/update (`EMPLOYEE_EMAIL_TAKEN`, under the employees lock).
 - Manager chain depth is checked as in section 6 (20 levels, `MANAGER_DEPTH`); the plan limit is `ConflictError("PLAN_LIMIT")` on **commit**.
 - Result: `{ rowCount, toCreate, newDepartments, newDesignations, errors[{row, field, message}] }`. Any error means nothing is created. The template (`GET /api/hrm/import-template`) is header plus one example row.
 - Audit: one `employee.imported` row (count only) plus per-employee `employee.created`, `EmployeeJoined` per employee.
@@ -142,9 +142,9 @@ Permission `hrm.employee.import`. Two steps over the same text: `previewEmployee
 
 Domain events (outbox, same transaction; **nothing consumes them yet**): `EmployeeJoined {employeeId, joinedOn}`, `EmployeeExited {employeeId, leftOn, status, membershipId|null}`.
 
-Audit actions: `department.created/updated/deleted`, `designation.created/updated/deleted`, `employee.created/updated/imported/confirmed/exited`, `employee.emergency_contact_added/removed`, `employee.photo_changed`, `employee.login_linked/unlinked/invited`, `employee_document.uploaded/deleted`, `lifecycle.started/checklist_toggled/completed/cancelled`.
+Audit actions: `department.created/updated/deleted`, `designation.created/updated/deleted`, `employee.created/updated/imported/confirmed/exited`, `employee.emergency_contact_added/removed`, `employee.photo_changed`, `employee_document.uploaded/deleted`, `lifecycle.started/checklist_toggled/completed/cancelled`. Linking, unlinking and inviting a login are audited by core as `membership.employee_linked`, `membership.employee_unlinked` and `invitation.sent`; no `hrm.login_*` or `employee.login_*` rows exist.
 
-`ConflictError` codes: `DEPARTMENT_NAME_TAKEN`, `DEPARTMENT_CYCLE`, `DEPARTMENT_NOT_EMPTY`, `DESIGNATION_TITLE_TAKEN`, `DESIGNATION_CYCLE`, `DESIGNATION_IN_USE`, `EMPLOYEE_NO_TAKEN`, `NIC_TAKEN`, `MANAGER_CYCLE`, `MANAGER_DEPTH`, `PLAN_LIMIT`, `EMPLOYEE_EXITED`, `CASE_ALREADY_OPEN`, `CASE_CLOSED`, `CHECKLIST_INCOMPLETE`, `LAST_DAY_IN_FUTURE`, `NOT_ON_PROBATION`, `EMPLOYEE_ALREADY_LINKED`, `LOGIN_ALREADY_LINKED`, `SELF_LINK_CHANGE`. Validation failures are `ValidationError` with field errors (file errors use the `file` key).
+`ConflictError` codes: `DEPARTMENT_NAME_TAKEN`, `DEPARTMENT_CYCLE`, `DEPARTMENT_NOT_EMPTY`, `DESIGNATION_TITLE_TAKEN`, `DESIGNATION_CYCLE`, `DESIGNATION_IN_USE`, `EMPLOYEE_NO_TAKEN`, `EMPLOYEE_EMAIL_TAKEN`, `NIC_TAKEN`, `MANAGER_CYCLE`, `MANAGER_DEPTH`, `PLAN_LIMIT`, `EMPLOYEE_EXITED`, `CASE_ALREADY_OPEN`, `CASE_CLOSED`, `CHECKLIST_INCOMPLETE`, `LAST_DAY_IN_FUTURE`, `NOT_ON_PROBATION`, `EMPLOYEE_ALREADY_LINKED`, `LOGIN_ALREADY_LINKED`, `LOGIN_NOT_ACTIVE`, `MEMBERSHIP_ALREADY_LINKED` (core), `SELF_LINK_CHANGE`. Validation failures are `ValidationError` with field errors (file errors use the `file` key).
 
 ## 11. Operations
 
@@ -156,8 +156,8 @@ Audit actions: `department.created/updated/deleted`, `designation.created/update
 
 - **P1** HRM tables live in `src/modules/hrm/db/schema/*`; FKs to core tables are hand-written in a journaled migration.
 - **P2** `core` never queries `hrm`; `departmentIds`/`branchIds` come from a registered context enricher inside the permission-bundle transaction, cached with it.
-- **P3** One employee <-> at most one membership (partial unique index). Linking needs both `hrm.employee.update` and `core.user.manage`; nobody can change the link on their **own** membership (`SELF_LINK_CHANGE`).
-- **P4** Exit does not auto-disable the login.
+- **P3** One employee <-> at most one membership (partial unique index). Linking and inviting need `hrm.employee.update`, `core.user.manage` **and** `hrm.employee.sensitive.read` (a login linked to an employee reads that record's sensitive fields under `own` scope; invite also needs `core.user.invite`); unlinking needs the first two only; nobody can change the link on their **own** membership (`SELF_LINK_CHANGE`).
+- **P4** Exit does not auto-disable the login; it does drop the login's department/branch scope (the enricher returns `{}` for exited employees).
 - **P5** Rehire = new record; no reinstate; exited records are read-only except documents.
 - **P6** Import is all-or-nothing and atomic; no bank details; create-missing is opt-in.
 - **P7** Documents are PDF/image only (OOXML magic-byte validation is unreliable).
@@ -168,7 +168,7 @@ Audit actions: `department.created/updated/deleted`, `designation.created/update
 
 - No antivirus on uploads; local-disk storage is single-node and its durability/backup is the operator's job.
 - Exited employees keep a working login until an admin disables it (P4).
-- Email uniqueness for employees is enforced only by import; two employees may share an email when created by hand.
+- Employees created before email uniqueness was enforced may still share an email; only a changed email is re-checked.
 - The enricher/permission cache is per process with a 60 s TTL: a department-head change reaches other instances after the TTL.
 - Direct reports of an exiting manager are not reassigned automatically.
 - Events are published but not consumed (Phase 2B).

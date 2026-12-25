@@ -168,7 +168,7 @@ Redaction (`redactForAudit`) masks secret-looking keys (password, token, secret,
 
 `ForbiddenError`: `PERMISSION_DENIED`, `MODULE_DISABLED`, `NO_ACTIVE_TENANT`, `NO_MEMBERSHIP`, `TENANT_INACTIVE`, `SUBSCRIPTION_INACTIVE`, `OWNER_ROLE_RESTRICTED`, `SELF_ROLE_CHANGE`, `GRANT_EXCEEDS_OWN_PERMISSIONS`, `ROLE_IMMUTABLE`, `USER_NOT_ACTIVE`, `PLATFORM_FORBIDDEN`.
 `ConflictError`: `SLUG_TAKEN`, `ALREADY_MEMBER`, `USER_NOT_INVITABLE`, `PLAN_LIMIT`, `LAST_OWNER`, `ROLE_NAME_TAKEN`, `BRANCH_NAME_TAKEN`, `MODULE_NOT_IN_PLAN`, `MODULE_DEPENDENCY_DISABLED`, `MODULE_REQUIRED_BY_OTHER`, `MODULE_CORE_REQUIRED`, `INVALID_TENANT_TRANSITION`.
-Phase 2A core codes: `ConflictError` `EMPLOYEE_ALREADY_LINKED`, `SELF_LINK_CHANGE`. HRM codes are listed in `docs/modules/hrm.md` section 10.
+Phase 2A core codes: `ConflictError` `EMPLOYEE_ALREADY_LINKED`, `MEMBERSHIP_ALREADY_LINKED`, `SELF_LINK_CHANGE`. HRM's login-link codes `LOGIN_ALREADY_LINKED` and `LOGIN_NOT_ACTIVE` are listed in `docs/modules/hrm.md`. HRM codes are listed in `docs/modules/hrm.md` section 10.
 Others: `ValidationError` (field errors), `NotFoundError`, `UnauthenticatedError`, `RateLimitedError` (carries retry-after seconds).
 
 ## 9. Auth model
@@ -233,5 +233,5 @@ Three small pieces that `hrm` builds on. `core` stays free of HR knowledge.
 ### Employee-login link primitives
 
 - `memberships.employee_id` (nullable, composite FK to the HR employee row, partial unique index: one login per employee). `invitations.employee_id` lets an invitation create a membership that is already linked.
-- `setMembershipEmployee(ctx, membershipId, employeeId | null)` needs `core.user.manage`; the HR-side permission on the employee is checked by `hrm`. A caller can never change the link on their **own** membership (`SELF_LINK_CHANGE`), which stops privilege escalation through `own` scope. An employee already linked elsewhere is `EMPLOYEE_ALREADY_LINKED`; an unknown membership, malformed id or an employee from another tenant is `NotFoundError`. The change is audited and invalidates the membership's cached context.
-- `inviteUser` accepts an optional `employeeId`, so HR can invite a login directly from an employee record (`inviteEmployeeLogin`; passing `employeeId` needs `core.user.manage` in addition to `core.user.invite`).
+- `setMembershipEmployee(ctx, membershipId, employeeId | null)` needs `core.user.manage`; the HR-side permission on the employee is checked by `hrm`. A caller can never change the link on their **own** membership (`SELF_LINK_CHANGE`), which stops privilege escalation through `own` scope. An employee already linked elsewhere is `EMPLOYEE_ALREADY_LINKED`; a login that already has a different employee must be unlinked first (`MEMBERSHIP_ALREADY_LINKED`, guarded inside the UPDATE so concurrent links cannot both succeed; re-linking the same employee is a no-op); an unknown membership, malformed id or an employee from another tenant is `NotFoundError`. The change is audited and invalidates the membership's cached context.
+- `inviteUser` accepts an optional `employeeId`, so HR can invite a login directly from an employee record (`inviteEmployeeLogin`; passing `employeeId` needs `core.user.manage` in addition to `core.user.invite`; the hrm wrapper additionally requires `hrm.employee.sensitive.read`, so the `department_manager` and `employee` templates cannot invite or link).
