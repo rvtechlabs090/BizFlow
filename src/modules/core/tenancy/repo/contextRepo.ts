@@ -54,17 +54,3 @@ export async function findLatestSubscriptionStatus(tx: Tx): Promise<string | nul
     .limit(1);
   return r?.status ?? null;
 }
-
-/** Global `tenants` row. */
-export async function setTenantStatus(
-  db: Db,
-  tenantId: string,
-  status: "active" | "suspended" | "closed",
-): Promise<number> {
-  const rows = await db
-    .update(tenants)
-    .set({ status, updatedAt: new Date() })
-    .where(eq(tenants.id, tenantId))
-    .returning({ id: tenants.id });
-  return rows.length;
-}

@@ -24,6 +24,30 @@ Duration: ~1 week of review.
 
 **Gate:** tenant isolation proven (S1, S2); permission matrix tests pass; sessions revocable; a fresh clone runs end to end with one command.
 
+### Phase 1 status: **Done** (2026-12-25)
+
+Delivered (see `docs/modules/core.md` for the reference): repo, CI, lint and module-boundary (`depcheck`) rules, Docker Compose (Postgres 16 + Mailpit), env validation (also at boot via `src/instrumentation.ts`), structured logging with redaction, `bizos_app`/`bizos_migrator` roles; core schema with RLS + FORCE RLS on every tenant table, `withTenant`, an automated RLS coverage check (`findRlsProblems`, `npm run db:rls-check`) and a cross-tenant isolation test harness; auth (register, verify, login, sessions, reset, throttling, lockout, `Mailer`); tenant provisioning (tenant + owner + 11 role templates + Starter plan); permission catalog, scopes engine, request-context cache; invitations, members and roles with escalation guards; business settings, modules and branches; audit log with redaction and a viewer; app shell, dashboard; platform module (admin bootstrap CLI, tenant list, audited suspend/reactivate).
+
+Gate result: tenant isolation (S1, S2) proven by integration tests and CI; permission matrix tests pass; sessions revocable; setup is `cp .env.example .env`, `npm run db:up`, `npm ci`, `npm run db:migrate`, `npm run seed`, `npm run dev`; a test asserts `.env.example` validates against the env schema and that documented npm scripts exist.
+
+Deviations and rulings (full ledger in the SDD notes):
+
+| Ruling | Decision |
+|---|---|
+| R1 | Platform events go to a separate global insert-only `platform_audit_logs`; `audit_logs.tenant_id` is NOT NULL (no RLS carve-out) |
+| R2 | Login lists memberships via SECURITY DEFINER `list_user_memberships` (no weakening of RLS); a second definer, `platform_tenant_stats`, serves the platform tenant list |
+| R3 | `sessions.kind` (`tenant`/`platform`) keeps one session mechanism; separate cookie names |
+| R4 | `setTenantContext` exported for atomic provisioning |
+| R5 | `email_tokens.purpose` is only `verify`/`reset`; invitations use `invitations.token_hash` |
+| R6 | Invitation token is `<tenantId>.<secret>`; tenant id only selects the RLS partition |
+| R7 | The unlocked `updateTenantStatus` was replaced by `changeTenantStatusAudited` (lock, transition guard, audit in one transaction) and is no longer exported |
+| R8 | `/onboarding` + `createBusiness` close the register-to-workspace path |
+| R9 | RLS migrations are journaled custom migrations; coverage test enforces `enableTenantRls` for new tenant tables |
+| R10-R12 | Constraint tests use the migrator handle; FORCE RLS binds the owner too (fixtures set context); audit tables have no `updated_at` |
+| R13 | Common-password list is a hand-curated embedded list, not a downloaded 10 000-entry file (supply-chain risk); upgrade path in Phase 7 |
+
+Also: proxy at `src/proxy.ts` (Next 16 replacement for middleware) with a nonce CSP; account throttle 20/15 min (above the lock threshold of 10); known limitations are listed in `docs/modules/core.md` section 11 and in the risk register (S16-S21).
+
 ## Phase 2 · HRM — ~5–6 weeks
 Employee CRUD with IDs and history; departments; designations; documents & photos via `FileStorage`; lifecycle cases (onboarding, probation, confirmation, resignation, termination, exit); leave types/policies/balances/requests/approvals; holidays; HR reports; employee import (CSV) because migrating from spreadsheets is the first thing customers need.
 
