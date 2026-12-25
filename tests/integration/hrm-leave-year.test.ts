@@ -91,7 +91,8 @@ describe("hrm leave year opening", () => {
     await seedPrev(fx, e4, fx.pro.id, { entitled: "10.0", taken: "0.0" }); // PRO has no carry-forward -> 0
 
     const preview = await bal.previewLeaveYear(fx.hr, NEXT, db());
-    expect(preview).toEqual({ year: NEXT, employees: 4, balancesToCreate: 8, carryForwardTotal: 7.5 });
+    expect(preview).toEqual({ year: NEXT, employees: 4, balancesToCreate: 8, carryForwardTotal: 7.5, carryForwardNote: bal.CARRY_FORWARD_NOTE });
+    expect(bal.CARRY_FORWARD_NOTE).toMatch(/snapshot/);
     expect(await rows(fx.tenantId, NEXT)).toHaveLength(0); // preview writes nothing
 
     expect(await bal.openLeaveYear(fx.hr, NEXT, db())).toEqual({ created: 8, skippedExisting: 0 });
@@ -111,7 +112,7 @@ describe("hrm leave year opening", () => {
       tx.select().from(auditLogs).where(and(eq(auditLogs.action, "leave_year.opened"), eq(auditLogs.entityId, String(NEXT)))),
     );
     expect(audit).toMatchObject({ entityType: "leave_year", actorUserId: fx.hr.userId });
-    expect(audit!.after).toEqual({ year: NEXT, created: 8, skippedExisting: 0, carryForwardTotal: 7.5 });
+    expect(audit!.after).toEqual({ year: NEXT, chunk: 0, created: 8, skippedExisting: 0, carryForwardTotal: 7.5 });
   });
 
   it("is idempotent: a re-run creates only missing rows and never overwrites adjusted, taken or carried", async () => {
@@ -160,6 +161,58 @@ describe("hrm leave year opening", () => {
     expect(result).toEqual({ created: 1, skippedExisting: 1 });
     const mine = (await rows(fx.tenantId, Y)).find((r) => r.employeeId === e && r.leaveTypeId === fx.ann.id)!;
     expect(Number(mine.adjusted)).toBe(2);
+  });
+
+  it("opens in chunks: every employee gets balances across several transactions, with one audit row per chunk", async () => {
+    const fx = await mkTenant("Chunks");
+    for (let i = 0; i < 7; i++) await mkEmployee(t, fx.tenantId, { joinedOn: "2020-01-01" });
+    expect(await bal.openLeaveYear(fx.hr, NEXT, db(), { chunkSize: 3 })).toEqual({ created: 14, skippedExisting: 0 });
+    expect(await rows(fx.tenantId, NEXT)).toHaveLength(14);
+    const audits = await asTenant(t.migratorDb, fx.tenantId, (tx) =>
+      tx.select().from(auditLogs).where(eq(auditLogs.action, "leave_year.opened")),
+    );
+    expect(audits.map((a) => (a.after as { created: number }).created).sort()).toEqual([2, 6, 6]);
+  });
+
+  it("a failure between chunks keeps earlier chunks; re-running completes without duplicates; concurrent chunked opens are safe", async () => {
+    const fx = await mkTenant("Partial");
+    for (let i = 0; i < 7; i++) await mkEmployee(t, fx.tenantId, { joinedOn: "2020-01-01" });
+    const boom = new Error("stop");
+    const err = await rejection(
+      bal.openLeaveYear(fx.hr, NEXT, db(), {
+        chunkSize: 3,
+        beforeChunk: (i) => {
+          if (i === 2) throw boom;
+        },
+      }),
+    );
+    expect(err).toBe(boom);
+    expect(await rows(fx.tenantId, NEXT)).toHaveLength(12); // two chunks of 3 employees x 2 types committed
+    expect(await bal.openLeaveYear(fx.hr, NEXT, db(), { chunkSize: 3 })).toEqual({ created: 2, skippedExisting: 12 });
+    expect(await rows(fx.tenantId, NEXT)).toHaveLength(14);
+
+    const fx2 = await mkTenant("PartialRace");
+    for (let i = 0; i < 6; i++) await mkEmployee(t, fx2.tenantId, { joinedOn: "2020-01-01" });
+    const rs = await Promise.all([1, 2, 3].map(() => bal.openLeaveYear(fx2.hr, NEXT, db(), { chunkSize: 2 })));
+    expect(rs.reduce((n, r) => n + r.created, 0)).toBe(12);
+    expect(await rows(fx2.tenantId, NEXT)).toHaveLength(12);
+  });
+
+  it("carry-forward is carried by every creation path: a lazily created next-year balance has it, and opening does not add it twice", async () => {
+    const fx = await mkTenant("LazyCarry");
+    const e = await mkEmployee(t, fx.tenantId, { joinedOn: "2020-01-01" });
+    await seedPrev(fx, e, fx.ann.id, { entitled: "14.0", taken: "6.0" }); // 8 left -> capped at 5
+    // Lazy creation (as an apply in late December for early January would do) via the adjust path.
+    await bal.adjustBalance(fx.hr, e, fx.ann.id, NEXT, 1, "Lazy creation", db());
+    const lazy = (await rows(fx.tenantId, NEXT)).find((r) => r.leaveTypeId === fx.ann.id)!;
+    expect([Number(lazy.carried), Number(lazy.adjusted)]).toEqual([5, 1]);
+    expect(await bal.openLeaveYear(fx.hr, NEXT, db())).toEqual({ created: 1, skippedExisting: 1 });
+    const after = (await rows(fx.tenantId, NEXT)).find((r) => r.id === lazy.id)!;
+    expect([Number(after.carried), Number(after.adjusted)]).toEqual([5, 1]);
+    // No prior-year row: nothing to carry.
+    const e2 = await mkEmployee(t, fx.tenantId, { joinedOn: "2020-01-01" });
+    await bal.adjustBalance(fx.hr, e2, fx.ann.id, NEXT, 1, "Lazy creation", db());
+    expect(Number((await rows(fx.tenantId, NEXT)).find((r) => r.employeeId === e2 && r.leaveTypeId === fx.ann.id)!.carried)).toBe(0);
   });
 
   it("is exported from the module index", () => {

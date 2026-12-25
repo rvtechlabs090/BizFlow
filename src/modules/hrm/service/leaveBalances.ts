@@ -18,8 +18,8 @@ import {
   setBalanceAdjusted,
   type BalanceRow,
 } from "../repo/balanceRepo";
-import { findEmployee, findEmployeeInScope, tenantTimezone } from "../repo/employeeRepo";
-import { listLeaveEmployees, pendingHalfDays, pendingHalfDaysByType } from "../repo/leaveRepo";
+import { ACTIVE_STATUSES, findEmployee, findEmployeeInScope, tenantTimezone } from "../repo/employeeRepo";
+import { listLeaveEmployees, lockEmployeeForLeave, pendingHalfDays, pendingHalfDaysByType } from "../repo/leaveRepo";
 import { findLeaveTypeRow, listLeaveTypeRows, listPolicyRows, type LeaveTypeRow } from "../repo/leaveTypeRepo";
 import { lockTenantScope } from "../repo/lock";
 import { todayIn } from "./dates";
@@ -73,13 +73,17 @@ export async function entitlementFor(tx: Tx, employee: BalanceEmployee, type: Le
 
 /**
  * Creates the (employee, type, year) balance if missing (lazy, idempotent: an existing row is never
- * changed) and returns it. Call inside the tenant transaction; writers hold `leave:<employeeId>`.
+ * changed) and returns it. Every creation path (apply, joiner handler, year opening) goes through here,
+ * so `carried` is always the prior year's remaining (capped by the type's `carryForwardMax`) at the
+ * moment of creation. Call inside the tenant transaction; writers hold `leave:<employeeId>`.
+ *
+ * RULING: carry is a snapshot of the prior-year remaining when the next-year row is created; later
+ * changes to the prior year (e.g. late-December leave) are not reflected. HR corrects with `adjustBalance`.
  */
 export async function ensureBalance(tx: Tx, tenantId: string, employee: BalanceEmployee, type: LeaveTypeRow, year: number): Promise<BalanceRow> {
   const existing = await findBalanceRow(tx, employee.id, type.id, year);
   if (existing) return existing;
-  const entitled = await entitlementFor(tx, employee, type, year);
-  await insertBalanceIfMissing(tx, { tenantId, employeeId: employee.id, leaveTypeId: type.id, year, entitled });
+  await createBalanceWithCarry(tx, tenantId, employee, type, year);
   return (await findBalanceRow(tx, employee.id, type.id, year))!;
 }
 
@@ -284,7 +288,12 @@ export async function createBalanceWithCarry(
   return { entitled, carried };
 }
 
-export type LeaveYearPreview = { year: number; employees: number; balancesToCreate: number; carryForwardTotal: number };
+/** `carryForwardNote` states the snapshot ruling so the UI can show it next to the preview. */
+export type LeaveYearPreview = { year: number; employees: number; balancesToCreate: number; carryForwardTotal: number; carryForwardNote: string };
+export const CARRY_FORWARD_NOTE =
+  "Carry-forward is a snapshot of each employee's remaining days in the previous year, taken when the new year's balance is created. Later changes to the previous year are not reflected; correct them with a balance adjustment.";
+/** Employees per transaction when opening a leave year (bounds the advisory locks one transaction holds). */
+export const OPEN_YEAR_CHUNK = 100;
 export type LeaveYearResult = { created: number; skippedExisting: number };
 
 async function checkYearRequest(ctx: RequestContext, year: unknown): Promise<number> {
@@ -328,7 +337,7 @@ export async function previewLeaveYear(ctx: RequestContext, year: number, db: Db
           carryHalf += toHalf(await carryForwardFor(tx, e.id, type, y));
         }
       }
-      return { year: y, employees: emps.length, balancesToCreate, carryForwardTotal: fromHalf(carryHalf) };
+      return { year: y, employees: emps.length, balancesToCreate, carryForwardTotal: fromHalf(carryHalf), carryForwardNote: CARRY_FORWARD_NOTE };
     },
     db,
   );
@@ -337,49 +346,73 @@ export async function previewLeaveYear(ctx: RequestContext, year: number, db: Db
 /**
  * Opens `year`: creates every missing balance for active/on-notice employees x active types with the
  * capped carry-forward. Idempotent (existing rows, including adjusted/taken ones, are never touched).
- * Locks `employees`, then `leave-year:<year>`, then `leave:<employeeId>` per employee while writing.
- * The current or next calendar year only. Audit `leave_year.opened` when anything was created.
+ * Employees are processed in chunks of `OPEN_YEAR_CHUNK`, one transaction per chunk, each retaking the
+ * lock order `employees` -> `leave-year:<year>` -> `leave:<employeeId>`; a partial run (failure between
+ * chunks) leaves earlier chunks committed and re-running completes it. The current or next calendar
+ * year only. One `leave_year.opened` audit row (counts only) per chunk that created anything.
  */
-export async function openLeaveYear(ctx: RequestContext, year: number, db: Db = getAppDb()): Promise<LeaveYearResult> {
+export async function openLeaveYear(
+  ctx: RequestContext,
+  year: number,
+  db: Db = getAppDb(),
+  opts: { chunkSize?: number; beforeChunk?: (index: number) => void | Promise<void> } = {},
+): Promise<LeaveYearResult> {
   const y = await checkYearRequest(ctx, year);
-  return withTenant(
+  const size = Math.max(1, opts.chunkSize ?? OPEN_YEAR_CHUNK);
+  const emps = await withTenant(
     ctx.tenantId,
     async (tx) => {
       assertOpenableYear(y, todayIn(await tenantTimezone(tx, ctx.tenantId)));
-      await lockTenantScope(tx, ctx.tenantId, "employees");
-      await lockTenantScope(tx, ctx.tenantId, `leave-year:${y}`);
-      const types = await listLeaveTypeRows(tx, false);
-      const emps = await eligibleEmployees(tx, y);
-      let created = 0;
-      let skippedExisting = 0;
-      let carryHalf = 0;
-      for (const e of emps) {
-        // Look first without locking: employees that are already complete need no per-employee lock.
-        const missing: LeaveTypeRow[] = [];
-        for (const type of types) {
-          if (await findBalanceRow(tx, e.id, type.id, y)) skippedExisting++;
-          else missing.push(type);
-        }
-        if (missing.length === 0) continue;
-        await lockTenantScope(tx, ctx.tenantId, leaveLockKey(e.id));
-        for (const type of missing) {
-          const made = await createBalanceWithCarry(tx, ctx.tenantId, e, type, y);
-          if (made) {
-            created++;
-            carryHalf += toHalf(made.carried);
-          } else skippedExisting++;
-        }
-      }
-      if (created > 0) {
-        await recordAudit(tx, ctx, {
-          action: "leave_year.opened",
-          entityType: "leave_year",
-          entityId: String(y),
-          after: { year: y, created, skippedExisting, carryForwardTotal: fromHalf(carryHalf) },
-        });
-      }
-      return { created, skippedExisting };
+      return eligibleEmployees(tx, y);
     },
     db,
   );
+  const total: LeaveYearResult = { created: 0, skippedExisting: 0 };
+  for (let start = 0, index = 0; start < emps.length; start += size, index++) {
+    const chunk = emps.slice(start, start + size);
+    await opts.beforeChunk?.(index);
+    const r = await withTenant(
+      ctx.tenantId,
+      async (tx) => {
+        await lockTenantScope(tx, ctx.tenantId, "employees");
+        await lockTenantScope(tx, ctx.tenantId, `leave-year:${y}`);
+        const types = await listLeaveTypeRows(tx, false);
+        let created = 0;
+        let skippedExisting = 0;
+        let carryHalf = 0;
+        for (const e of chunk) {
+          // Look first without a per-employee lock: employees that are already complete need none.
+          const missing: LeaveTypeRow[] = [];
+          for (const type of types) {
+            if (await findBalanceRow(tx, e.id, type.id, y)) skippedExisting++;
+            else missing.push(type);
+          }
+          if (missing.length === 0) continue;
+          await lockTenantScope(tx, ctx.tenantId, leaveLockKey(e.id));
+          const emp = await lockEmployeeForLeave(tx, e.id);
+          if (!emp || !(ACTIVE_STATUSES as readonly string[]).includes(emp.status)) continue; // left since the list was read
+          for (const type of missing) {
+            const made = await createBalanceWithCarry(tx, ctx.tenantId, emp, type, y);
+            if (made) {
+              created++;
+              carryHalf += toHalf(made.carried);
+            } else skippedExisting++;
+          }
+        }
+        if (created > 0) {
+          await recordAudit(tx, ctx, {
+            action: "leave_year.opened",
+            entityType: "leave_year",
+            entityId: String(y),
+            after: { year: y, chunk: index, created, skippedExisting, carryForwardTotal: fromHalf(carryHalf) },
+          });
+        }
+        return { created, skippedExisting };
+      },
+      db,
+    );
+    total.created += r.created;
+    total.skippedExisting += r.skippedExisting;
+  }
+  return total;
 }

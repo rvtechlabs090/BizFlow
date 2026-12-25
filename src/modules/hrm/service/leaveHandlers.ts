@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { logger } from "@/lib/logger";
 import { recordAudit, registerEventHandler, type AuditContext, type OutboxEvent, type Tx } from "@/modules/core";
 import { ACTIVE_STATUSES, tenantTimezone } from "../repo/employeeRepo";
 import { findBalanceRow } from "../repo/balanceRepo";
@@ -18,6 +19,11 @@ const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const joinedPayload = z.object({ employeeId: uuid, joinedOn: isoDate });
 const exitedPayload = z.object({ employeeId: uuid, leftOn: isoDate });
 
+/** A payload that can never be handled is dropped, loudly: event id and handler only, never contents. */
+function ignored(event: OutboxEvent, handler: string): void {
+  logger.warn("outbox event ignored: malformed payload", { eventId: event.id, type: event.type, handler });
+}
+
 /** Audit identity of an event handler: no user, the event id as the request id. */
 const systemAudit = (event: OutboxEvent): AuditContext => ({
   tenantId: event.tenantId,
@@ -36,7 +42,7 @@ const systemAudit = (event: OutboxEvent): AuditContext => ({
  */
 export async function seedBalancesForJoiner(tx: Tx, event: OutboxEvent): Promise<void> {
   const p = joinedPayload.safeParse(event.payload);
-  if (!p.success) return;
+  if (!p.success) return ignored(event, JOINED_HANDLER);
   const { employeeId } = p.data;
   await lockTenantScope(tx, event.tenantId, leaveLockKey(employeeId));
   const emp = await lockEmployeeForLeave(tx, employeeId);
@@ -63,19 +69,24 @@ export async function seedBalancesForJoiner(tx: Tx, event: OutboxEvent): Promise
 /**
  * `EmployeeExited {employeeId, leftOn}`: cancels every pending request and every approved one that
  * starts after `leftOn` (balances released, `LeaveCancelled` published for approved ones, `cancelled`
- * step and audit row with a null actor, `decision_note = 'Employee exited'`). Approved leave on or
- * before `leftOn` stays. Re-running finds nothing left to cancel.
+ * step and audit row with a null actor; `decision_note = 'Employee exited'` on pending requests, while an
+ * approved request keeps its approver's note). Approved leave on or before `leftOn` stays, including leave
+ * that straddles `leftOn` (kept whole; truncating it is a deferred HR decision). Re-running finds nothing left to cancel.
  */
 export async function cancelLeaveOfLeaver(tx: Tx, event: OutboxEvent): Promise<void> {
   const p = exitedPayload.safeParse(event.payload);
-  if (!p.success) return;
+  if (!p.success) return ignored(event, EXITED_HANDLER);
   const { employeeId, leftOn } = p.data;
   await lockTenantScope(tx, event.tenantId, leaveLockKey(employeeId));
   const emp = await lockEmployeeForLeave(tx, employeeId);
   if (!emp) return;
   const actor = { audit: systemAudit(event), userId: null, employeeId: null };
   for (const req of await lockRequestsCancelledByExit(tx, employeeId, leftOn)) {
-    await cancelLockedRequest(tx, actor, emp, req, { note: EXIT_NOTE, decisionNote: EXIT_NOTE });
+    await cancelLockedRequest(tx, actor, emp, req, {
+      note: EXIT_NOTE,
+      // An approved request keeps its approver's decision note; the exit reason lives on the step only.
+      ...(req.status === "pending" ? { decisionNote: EXIT_NOTE } : {}),
+    });
   }
 }
 

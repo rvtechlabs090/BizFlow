@@ -1,10 +1,11 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { and, eq } from "drizzle-orm";
 import { newId } from "@/lib/ids";
 import { auditLogs, outboxEvents } from "@/modules/core/db/schema";
 import { publishEvent } from "@/modules/core/audit/outbox";
 import { withTenant } from "@/modules/core/tenancy/withTenant";
-import { MAX_ATTEMPTS, processOutboxBatch } from "@/modules/core/events/consumer";
+import { logger } from "@/lib/logger";
+import { MAX_ATTEMPTS, processOutboxBatch, safeErr } from "@/modules/core/events/consumer";
 import { clearEventHandlers, listEventHandlers, registerEventHandler } from "@/modules/core/events/registry";
 import { seedCatalogs } from "@/modules/core/tenancy/seed";
 import type { RequestContext } from "@/modules/core/tenancy/context";
@@ -226,7 +227,7 @@ describe("hrm leave event handlers", () => {
       const pastReq = await apply(past, past);
       await leave.decideLeave(a.hr, pastReq.id, { decision: "approve" }, db());
       const futureReq = await apply(w0, addDays(w0, 1));
-      await leave.decideLeave(a.hr, futureReq.id, { decision: "approve" }, db());
+      await leave.decideLeave(a.hr, futureReq.id, { decision: "approve", note: "Approved by boss" }, db());
       const pendingReq = await apply(w1, w1);
       return { id, past, pastReq, futureReq, pendingReq, w0, w1 };
     }
@@ -245,7 +246,7 @@ describe("hrm leave event handlers", () => {
       const pending = await status(l.pendingReq.id);
       expect(pending).toMatchObject({ status: "cancelled", decisionNote: "Employee exited", cancelledBy: null });
       const future = await status(l.futureReq.id);
-      expect(future).toMatchObject({ status: "cancelled", decisionNote: "Employee exited", cancelledBy: null });
+      expect(future).toMatchObject({ status: "cancelled", decisionNote: "Approved by boss", cancelledBy: null }); // approver's note kept
       expect((await status(l.pastReq.id)).status).toBe("approved");
 
       const after = await balanceRow(t, a.tenantId, l.id, a.ann.id, futureYear);
@@ -260,7 +261,7 @@ describe("hrm leave event handlers", () => {
       for (const r of [l.pendingReq, l.futureReq]) {
         const steps = await stepRows(t, a.tenantId, r.id);
         const last = steps[steps.length - 1]!;
-        expect(last).toMatchObject({ decision: "cancelled", actorUserId: null, actorEmployeeId: null, note: "Employee exited" });
+        expect(last).toMatchObject({ decision: "cancelled", actorUserId: null, actorEmployeeId: null, note: "Employee exited" }); // exit reason on the step
         const [row] = (await audits(a.tenantId, "leave.cancelled", r.id));
         expect(row).toMatchObject({ actorUserId: null, entityType: "leave_request" });
       }
@@ -298,10 +299,51 @@ describe("hrm leave event handlers", () => {
       expect((await status(r1.id)).status).toBe("cancelled");
     });
 
-    it("an unknown employee or malformed payload is a no-op that is marked processed", async () => {
+    it("an unknown employee or malformed payload is a no-op that is marked processed; a malformed one logs a warning without contents", async () => {
+      const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
       await publish(a.tenantId, "EmployeeExited", { employeeId: newId(), leftOn: today() });
-      await publish(a.tenantId, "EmployeeExited", { oops: 1 });
+      await publish(a.tenantId, "EmployeeExited", { oops: "secret-value" });
       expect(await run(a.tenantId)).toMatchObject({ processed: 2, failed: 0 });
+      expect(warn).toHaveBeenCalledTimes(1);
+      const [, fields] = warn.mock.calls[0]!;
+      expect(fields).toMatchObject({ type: "EmployeeExited", handler: "hrm.leave.cleanup" });
+      expect(JSON.stringify(warn.mock.calls)).not.toContain("secret-value");
+      warn.mockRestore();
+    });
+
+    it("approved leave that straddles leftOn is kept whole (truncation is a deferred HR decision)", async () => {
+      const id = await mkEmployee(t, a.tenantId, { joinedOn: `${Y - 3}-01-01` });
+      const [mon] = mondays(1) as [string];
+      const r = await leave.applyLeave(a.hr, { employeeId: id, leaveTypeId: a.ann.id, fromDate: mon, toDate: addDays(mon, 4) }, db());
+      await leave.decideLeave(a.hr, r.id, { decision: "approve" }, db());
+      await publish(a.tenantId, "EmployeeExited", { employeeId: id, leftOn: addDays(mon, 2) });
+      await run(a.tenantId);
+      expect((await status(r.id)).status).toBe("approved");
+      expect((await balanceRow(t, a.tenantId, id, a.ann.id, Number(mon.slice(0, 4))))!.taken).toBe(5);
+    });
+
+    it("a balance inconsistency aborts the exit event with an identifiable error code and leaves the event retryable", async () => {
+      const l = await leaver();
+      const year = Number(l.w0.slice(0, 4));
+      await asTenant(t.migratorDb, a.tenantId, (tx) =>
+        tx.update(leaveBalances).set({ taken: "0.0" }).where(and(eq(leaveBalances.employeeId, l.id), eq(leaveBalances.year, year))),
+      );
+      const failure = await withTenant(
+        a.tenantId,
+        async (tx) => {
+          try {
+            await (await import("@/modules/hrm/service/leaveHandlers")).cancelLeaveOfLeaver(tx, {
+              id: "x", tenantId: a.tenantId, type: "EmployeeExited", payload: { employeeId: l.id, leftOn: today() },
+            });
+          } catch (e) {
+            return safeErr(e);
+          }
+          return null;
+        },
+        db(),
+      );
+      expect(failure).toEqual({ error: "ConflictError", code: "LEAVE_BALANCE_INCONSISTENT" });
+      expect((await status(l.futureReq.id)).status).toBe("approved");
     });
 
     it("another tenant's exit event never touches this tenant's requests", async () => {
