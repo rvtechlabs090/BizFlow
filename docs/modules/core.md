@@ -88,6 +88,8 @@ Copied per tenant at provisioning. `owner` is computed from the catalog, so new 
 | `core.audit.read` | all | all | - |
 | `core.dashboard.read` | all | all | all |
 
+This table is pinned by the golden test `tests/integration/permission-matrix.test.ts`: when the permission catalog or the role templates change, update that test (and this table) deliberately.
+
 `owner` is the only `isSystem` role (immutable: `ROLE_IMMUTABLE`). Role boundaries: a caller can only grant permissions it holds (subset rule); only an Owner-role holder may touch Owner memberships; no self role change; the last Owner cannot be removed.
 
 ## 5. Public API (`src/modules/core/index.ts`)

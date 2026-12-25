@@ -21,7 +21,7 @@ App at <http://localhost:3000>, Mailpit (dev mail inbox) at <http://localhost:80
 
 First platform admin: `npm run platform:create-admin -- --email you@example.com --name "Your Name"` (prints a one-time link).
 
-Checks: `npm run lint`, `npm run typecheck`, `npm run depcheck`, `npm run test`, `npm run test:integration`, `npm run db:rls-check`, `npm run build`.
+Checks: `npm run lint`, `npm run typecheck`, `npm run depcheck`, `npm run test`, `npm run test:integration`, `npm run test:e2e` (needs Mailpit via `npm run db:up` and `npx playwright install chromium`), `npm run db:rls-check`, `npm run build`.
 
 ## Documentation
 

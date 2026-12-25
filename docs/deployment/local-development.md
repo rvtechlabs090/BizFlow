@@ -42,7 +42,7 @@ npm run platform:create-admin -- --email you@example.com --reissue
 |---|---|
 | Unit tests | `npm run test` |
 | Integration tests (real Postgres; each run creates and drops its own scratch databases using `DATABASE_ADMIN_URL`) | `npm run test:integration` |
-| End-to-end (Playwright), where present | the `test:e2e` script, if your checkout has it |
+| End-to-end (Playwright; builds the app against a throwaway `bizos_e2e_*` database, ~1 min). Needs Mailpit up (`npm run db:up`) and a browser once: `npx playwright install chromium` | `npm run test:e2e` |
 | RLS coverage check against the migrated DB | `npm run db:rls-check` |
 | Module-boundary check | `npm run depcheck` |
 | Lint / types | `npm run lint`, `npm run typecheck` |
@@ -66,13 +66,21 @@ Validated at startup by `src/lib/env.ts` (the server refuses to boot on an inval
 | `SMTP_URL` | yes | e.g. `smtp://localhost:1025` (Mailpit) |
 | `MAIL_FROM` | yes | Sender, e.g. `BizOS <no-reply@bizos.local>` |
 | `NODE_ENV` | yes | `development`, `test` or `production` |
-| `TRUSTED_PROXY_COUNT` | no (`1`) | Number of reverse proxies in front of the app; used to pick the real client IP from `X-Forwarded-For` (added by a companion change) |
+| `TRUSTED_PROXY_COUNT` | no (`1`) | Number of reverse proxies in front of the app; the real client IP is the Nth `X-Forwarded-For` entry from the right. `0` only when the app is not behind any proxy: the client IP then becomes `unknown` and per-IP throttles share one bucket |
 
 `.env.example` also holds Docker/test-only values that the app does not read: `POSTGRES_HOST_PORT`, `POSTGRES_SUPERUSER_PASSWORD`, `BIZOS_MIGRATOR_PASSWORD`, `BIZOS_APP_PASSWORD`, `DATABASE_ADMIN_URL` (superuser URL used only by integration tests to create scratch roles/databases).
 
 ### Reverse proxy
 
 Set `TRUSTED_PROXY_COUNT` to the number of reverse proxies in front of the app (default 1). Client IPs drive login/register throttling and audit rows, so a wrong value either lets clients spoof their IP (too low) or collapses everyone onto the proxy IP (too high).
+
+- `0` is only for an app that is not behind any proxy: the client IP is then `unknown` and all per-IP throttles share a single bucket.
+- Never expose the app directly to the internet while the count is 1 or more: clients could then send their own `X-Forwarded-For` and spoof their IP.
+- Each proxy must append the address it saw to `X-Forwarded-For`.
+
+## Platform console
+
+Platform staff sign in at `/platform/login` and manage tenants at `/platform/tenants`. Create the first admin with `npm run platform:create-admin` (above).
 
 ## Production notes
 
