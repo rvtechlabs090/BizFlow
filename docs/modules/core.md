@@ -219,7 +219,7 @@ Three small pieces that `hrm` builds on. `core` stays free of HR knowledge.
 
 ### Files and `FileStorage`
 
-- Table `files` (section 2). Interface `FileStorage` (`put/get/delete` by key) with `getFileStorage()` and `createLocalDiskStorage(dir)`; the local-disk implementation writes under `FILE_STORAGE_DIR` (default `./storage`, git-ignored), keys `<tenantId>/<yyyy>/<uuid>`, never the original name, and refuses keys that escape the root.
+- Table `files` (section 2). Interface `FileStorage` (`put/get/delete` by key) with `getFileStorage()` and `createLocalDiskStorage(dir)`; the local-disk implementation writes under `FILE_STORAGE_DIR` (default `./storage`, git-ignored), keys `<tenantId>/<yyyy>/<uuid>`, never the original name, and refuses keys that escape the root. It performs a lexical check only, with no `realpath`/symlink resolution, so nothing under `FILE_STORAGE_DIR` may be a symlink pointing outside it.
 - `validateUpload({ data, kind, maxBytes? })` checks **magic bytes only** (PDF, PNG, JPEG, WebP; the declared MIME and extension are ignored). Zero-byte and oversize files are `ValidationError` on `file`. Documents: `FILE_MAX_BYTES` (default 5 242 880, max 26 214 400); photos: 2 097 152.
 - The file service writes the bytes, then in one tenant transaction inserts the `files` row and runs the caller's callback; on any error the bytes are deleted again. Original names are reduced to a safe basename for display. Another tenant's file id resolves to `NotFoundError`.
 - Serving is the caller's job and must go through a permission-checked route handler with `Content-Disposition: attachment` (photos inline), `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`.

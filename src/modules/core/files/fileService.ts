@@ -6,6 +6,7 @@ import { getAppDb, type Db, type Tx } from "../db/client";
 import type { RequestContext } from "../tenancy/context";
 import { withTenant } from "../tenancy/withTenant";
 import { deleteFile, findFile, findFiles, insertFile, type FileRow } from "./repo/fileRepo";
+import { FileNotFoundError } from "./localDisk";
 import { getFileStorage, type FileStorage } from "./storage";
 import { validateUpload, type UploadKind } from "./validateUpload";
 
@@ -22,7 +23,8 @@ export type StoredFile = {
 function sanitizeName(name: string): string {
   const cleaned = name.replace(/[\u0000-\u001f\u007f]/g, "");
   const base = path.win32.basename(path.posix.basename(cleaned.replace(/\\/g, "/"))).trim();
-  return (base || "file").slice(0, 200);
+  if (!base || base === "." || base === "..") return "file";
+  return base.slice(0, 200);
 }
 
 const toStored = (r: FileRow): StoredFile => ({
@@ -52,8 +54,8 @@ export async function withUploadedFile<T>(
   });
   const id = newId();
   const storageKey = `${ctx.tenantId}/${new Date().getUTCFullYear()}/${newId()}`;
-  await storage.put(storageKey, input.data);
   try {
+    await storage.put(storageKey, input.data);
     return await withTenant(
       ctx.tenantId,
       async (tx) => {
@@ -88,8 +90,9 @@ export async function readStoredFile(
   let data: Buffer;
   try {
     data = await storage.get(row.storageKey);
-  } catch {
-    throw new NotFoundError();
+  } catch (err) {
+    if (err instanceof FileNotFoundError) throw new NotFoundError();
+    throw err;
   }
   return { file: toStored(row), data };
 }

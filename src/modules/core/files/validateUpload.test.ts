@@ -46,9 +46,11 @@ describe("validateUpload", () => {
   });
 
   it("reports errors under the `file` key", () => {
+    expect.assertions(2);
     try {
       validateUpload({ data: exe, kind: "document" });
     } catch (e) {
+      expect(e).toBeInstanceOf(ValidationError);
       expect((e as ValidationError).fieldErrors.file?.length).toBeGreaterThan(0);
     }
   });

@@ -46,11 +46,41 @@ describe("employee login link", () => {
     expect((await realCtxFor(t, m.userId, p.tenantId, cache)).employeeId).toBe(emp);
     expect(await auditRows(t, p.tenantId, "membership.employee_linked")).toHaveLength(1);
 
-    // (default cache path is exercised by the unlink below via a fresh cache)
     expect((await realCtxFor(t, m.userId, p.tenantId, cache)).employeeId).toBe(emp);
     await setMembershipEmployee(p.ownerCtx, m.membershipId, null, t.appDb, cache);
     expect((await realCtxFor(t, m.userId, p.tenantId, cache)).employeeId).toBeUndefined();
     expect(await auditRows(t, p.tenantId, "membership.employee_unlinked")).toHaveLength(1);
+  });
+
+  it("linking a login that already has a different employee fails; same employee is idempotent; unlink then relink works", async () => {
+    const p = await provision(t);
+    const m = await addMember(t, p.tenantId, ["employee"]);
+    const e1 = await mkEmployee(t, p.tenantId);
+    const e2 = await mkEmployee(t, p.tenantId);
+    await setMembershipEmployee(p.ownerCtx, m.membershipId, e1, t.appDb);
+    const err = await rejection(setMembershipEmployee(p.ownerCtx, m.membershipId, e2, t.appDb));
+    expect((err as ConflictError).code).toBe("MEMBERSHIP_ALREADY_LINKED");
+    expect(await employeeOf(p.tenantId, m.membershipId)).toBe(e1);
+    await setMembershipEmployee(p.ownerCtx, m.membershipId, e1, t.appDb);
+    expect(await employeeOf(p.tenantId, m.membershipId)).toBe(e1);
+    await setMembershipEmployee(p.ownerCtx, m.membershipId, null, t.appDb);
+    await setMembershipEmployee(p.ownerCtx, m.membershipId, e2, t.appDb);
+    expect(await employeeOf(p.tenantId, m.membershipId)).toBe(e2);
+  });
+
+  it("two concurrent links of one login to two employees: exactly one wins", async () => {
+    const p = await provision(t);
+    const m = await addMember(t, p.tenantId, ["employee"]);
+    const e1 = await mkEmployee(t, p.tenantId);
+    const e2 = await mkEmployee(t, p.tenantId);
+    const results = await Promise.allSettled([
+      setMembershipEmployee(p.ownerCtx, m.membershipId, e1, t.appDb),
+      setMembershipEmployee(p.ownerCtx, m.membershipId, e2, t.appDb),
+    ]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    const lost = results.find((r) => r.status === "rejected") as PromiseRejectedResult;
+    expect((lost.reason as ConflictError).code).toBe("MEMBERSHIP_ALREADY_LINKED");
+    expect([e1, e2]).toContain(await employeeOf(p.tenantId, m.membershipId));
   });
 
   it("rejects changing your own link", async () => {

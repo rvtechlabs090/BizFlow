@@ -20,7 +20,8 @@ function pgCode(err: unknown): string | undefined {
  * Links (or, with `null`, unlinks) a membership to an employee record. Needs `core.user.manage`;
  * HR-side permission on the employee is checked by the caller (hrm). A member can never change the
  * link on their OWN membership (SELF_LINK_CHANGE), which stops privilege escalation through `own`
- * scope. One employee can be linked to at most one login (EMPLOYEE_ALREADY_LINKED).
+ * scope. A login that already has a different employee must be unlinked first
+ * (MEMBERSHIP_ALREADY_LINKED; relinking the same employee is a no-op). One employee can be linked to at most one login (EMPLOYEE_ALREADY_LINKED).
  * An unknown membership, a malformed id or (once the FK exists) an employee outside the tenant is
  * NotFoundError.
  */
@@ -48,7 +49,13 @@ export async function setMembershipEmployee(
       const current = await findMembershipLink(tx, targetId);
       if (!current) throw new NotFoundError("Member not found");
       try {
-        await tx.transaction((sp) => setMembershipEmployeeId(sp, targetId, newEmployeeId));
+        const changed = await tx.transaction((sp) => setMembershipEmployeeId(sp, targetId, newEmployeeId));
+        if (!changed) {
+          throw new ConflictError(
+            "MEMBERSHIP_ALREADY_LINKED",
+            "That login is already linked to another employee; unlink it first",
+          );
+        }
       } catch (err) {
         const code = pgCode(err);
         if (code === "23505") {

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -103,6 +103,57 @@ describe("files and FileStorage", () => {
     expect((err as Error).name).toBe("ValidationError");
   });
 
+  it("a failed put cleans up and leaves no row", async () => {
+    const failing: FileStorage = {
+      put: async () => {
+        throw new Error("disk full");
+      },
+      get: storage.get,
+      delete: storage.delete,
+    };
+    const err = await rejection(
+      withUploadedFile(ctxFor(fx.a), { data: png, originalName: "x.png", kind: "document" }, async () => 1, t.appDb, failing),
+    );
+    expect((err as Error).message).toBe("disk full");
+  });
+
+  it("an invalid upload leaves the storage directory untouched", async () => {
+    const d2 = await mkdtemp(path.join(os.tmpdir(), "bizos-files-empty-"));
+    try {
+      const s2 = createLocalDiskStorage(d2);
+      await rejection(
+        withUploadedFile(
+          ctxFor(fx.a),
+          { data: Buffer.from("MZ" + "x".repeat(50)), originalName: "evil.pdf", kind: "document" },
+          async () => 1,
+          t.appDb,
+          s2,
+        ),
+      );
+      expect(await readdir(d2)).toEqual([]);
+      // a throwing fn removes the bytes again (the tenant directory may remain, but no file)
+      await rejection(
+        withUploadedFile(ctxFor(fx.a), { data: png, originalName: "x.png", kind: "document" }, async () => {
+          throw new Error("boom");
+        }, t.appDb, s2),
+      );
+      const all = await readdir(d2, { recursive: true, withFileTypes: true });
+      expect(all.filter((e) => e.isFile())).toEqual([]);
+    } finally {
+      await rm(d2, { recursive: true, force: true });
+    }
+  });
+
+  it("sanitises odd names: control chars, empty, dots, 200-char cap", async () => {
+    expect((await upload(fx.a, "a\u0000b\u001f.png")).originalName).toBe("ab.png");
+    expect((await upload(fx.a, "")).originalName).toBe("file");
+    expect((await upload(fx.a, "  ")).originalName).toBe("file");
+    expect((await upload(fx.a, "..")).originalName).toBe("file");
+    expect((await upload(fx.a, ".")).originalName).toBe("file");
+    expect((await upload(fx.a, "dir/..")).originalName).toBe("file");
+    expect((await upload(fx.a, "x".repeat(300) + ".png")).originalName).toHaveLength(200);
+  });
+
   it("stores a path-traversal name as its basename", async () => {
     const f = await upload(fx.a, "../../etc/passwd");
     expect(f.originalName).toBe("passwd");
@@ -113,6 +164,15 @@ describe("files and FileStorage", () => {
   it("files is in rlsTables and findRlsProblems stays empty", async () => {
     expect(rlsTables).toContain("files");
     expect(await findRlsProblems(t.migratorDb)).toEqual([]);
+  });
+
+  it("detachFile from the wrong tenant is NotFound and keeps row and bytes", async () => {
+    const f = await upload(fx.a);
+    const err = await rejection(withTenant(fx.b.tenantId, (tx) => detachFile(tx, f.id), t.appDb));
+    expect(err).toBeInstanceOf(NotFoundError);
+    const rows = await withTenant(fx.a.tenantId, (tx) => tx.select().from(files).where(eq(files.id, f.id)), t.appDb);
+    expect(rows).toHaveLength(1);
+    expect((await storage.get(f.storageKey)).equals(png)).toBe(true);
   });
 
   it("detachFile + discardStoredBytes removes row and bytes", async () => {

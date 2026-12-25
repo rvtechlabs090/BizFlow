@@ -1,4 +1,4 @@
-import { and, asc, count, eq, inArray, ne, or, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import type { Tx } from "../../db/client";
 import { membershipRoles, memberships, roles, users } from "../../db/schema";
 
@@ -146,9 +146,24 @@ export async function findMembershipLink(tx: Tx, membershipId: string) {
   return m ?? null;
 }
 
-export async function setMembershipEmployeeId(tx: Tx, membershipId: string, employeeId: string | null) {
-  await tx
+/**
+ * Sets the link. Linking only succeeds when the membership has no employee yet or already has this
+ * one (the guard is part of the UPDATE, so concurrent links of one login serialise on the row lock);
+ * unlinking (`null`) is unconditional. Returns false when the guard rejected the change.
+ */
+export async function setMembershipEmployeeId(
+  tx: Tx,
+  membershipId: string,
+  employeeId: string | null,
+): Promise<boolean> {
+  const guard =
+    employeeId === null
+      ? undefined
+      : or(isNull(memberships.employeeId), eq(memberships.employeeId, employeeId));
+  const rows = await tx
     .update(memberships)
     .set({ employeeId, updatedAt: new Date() })
-    .where(eq(memberships.id, membershipId));
+    .where(and(eq(memberships.id, membershipId), guard))
+    .returning({ id: memberships.id });
+  return rows.length > 0;
 }

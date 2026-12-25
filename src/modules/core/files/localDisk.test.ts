@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createLocalDiskStorage } from "./localDisk";
+import { createLocalDiskStorage, FileNotFoundError } from "./localDisk";
 
 describe("createLocalDiskStorage", () => {
   let dir: string;
@@ -34,7 +34,15 @@ describe("createLocalDiskStorage", () => {
     await expect(s.put("/etc/x", Buffer.from("a"))).rejects.toThrow();
   });
 
-  it("get of a missing key throws", async () => {
-    await expect(createLocalDiskStorage(dir).get("missing/key")).rejects.toThrow();
+  it("get of a missing key throws FileNotFoundError", async () => {
+    await expect(createLocalDiskStorage(dir).get("missing/key")).rejects.toBeInstanceOf(FileNotFoundError);
+  });
+
+  it("get rethrows non-ENOENT failures (a directory is not a missing file)", async () => {
+    const s = createLocalDiskStorage(dir);
+    await s.put("t1/2026/abc", Buffer.from("x"));
+    const err = await s.get("t1/2026").catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err).not.toBeInstanceOf(FileNotFoundError);
   });
 });
