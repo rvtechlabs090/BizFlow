@@ -18,6 +18,10 @@ const MESSAGES: Readonly<Record<string, string>> = {
   MODULE_REQUIRED_BY_OTHER: "Another enabled module depends on this one. Disable that module first.",
   CREATE_BUSINESS_RATE_LIMITED: "You have created too many businesses recently. Please try again tomorrow.",
   PERMISSION_DENIED: "You do not have permission to do that.",
+  EMPLOYEE_NO_TAKEN: "This employee number is already in use.",
+  NIC_TAKEN: "An employee with this NIC already exists.",
+  EMPLOYEE_EXITED: "This employee has left, so the record can no longer be edited.",
+  MANAGER_CYCLE: "That manager choice would create a reporting loop or a chain that is too long.",
 };
 
 export function friendlyMessage(code: string | undefined): string | undefined {
