@@ -37,6 +37,7 @@ const MESSAGES: Readonly<Record<string, string>> = {
   MANAGER_CYCLE: "That manager choice would create a reporting loop or a chain that is too long.",
   LOGIN_NOT_ACTIVE: "That login is not active, so it cannot be linked.",
   HOLIDAY_EXISTS: "A holiday with this date and name already exists.",
+  LEAVE_TYPE_CODE_TAKEN: "A leave type with this code already exists.",
 };
 
 export function friendlyMessage(code: string | undefined): string | undefined {

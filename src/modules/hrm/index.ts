@@ -86,3 +86,22 @@ export {
 export { countWorkingDays, isWorkingDay, workingDaysFor } from "./service/workingDays";
 export { FIXED_HOLIDAY_TEMPLATE } from "./validation/holidaySchemas";
 // --- end Holidays ---
+// --- Leave types (Phase 2B Task 3) ---
+export {
+  listLeaveTypes,
+  createLeaveType,
+  updateLeaveType,
+  deactivateLeaveType,
+  activateLeaveType,
+  listPolicies,
+  upsertPolicy,
+  deletePolicy,
+  getHrmSettings,
+  updateHrmSettings,
+  seedLeaveTemplate,
+  resolveEntitlement,
+  LEAVE_TEMPLATE,
+  type LeaveType,
+  type LeavePolicy,
+} from "./service/leaveTypes";
+// --- end Leave types ---
