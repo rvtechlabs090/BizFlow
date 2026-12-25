@@ -57,6 +57,7 @@ export {
 export { seedCatalogs } from "./tenancy/seed";
 export {
   corePermissions,
+  hrmPermissions,
   allPermissions,
   type PermissionDef,
   type PermissionGrant,
@@ -96,6 +97,7 @@ export {
 // --- Members, invitations and roles (Task 11A) ---
 export { inviteUser, acceptInvitation } from "./users/service/invitations";
 export { listMembers, setMemberRoles, disableMember, type Member } from "./users/service/members";
+export { setMembershipEmployee } from "./users/service/employeeLink";
 export { listRoles, createRole, updateRolePermissions, type RoleView } from "./users/service/roles";
 // --- end Members, invitations and roles ---
 
@@ -115,3 +117,27 @@ export { getSessionInfo, type SessionInfo } from "./auth/sessionInfo";
 // --- Audit log viewer (Task 12B) ---
 export { listAuditLogs, type AuditLogEntry } from "./audit/auditService";
 // --- end Audit log viewer ---
+
+// --- Files (Phase 2A Task 1) ---
+export type { FileStorage } from "./files/storage";
+export { getFileStorage } from "./files/storage";
+export { createLocalDiskStorage } from "./files/localDisk";
+export { validateUpload, type UploadKind } from "./files/validateUpload";
+export {
+  withUploadedFile,
+  readStoredFile,
+  listStoredFileMeta,
+  detachFile,
+  discardStoredBytes,
+  type StoredFile,
+} from "./files/fileService";
+// --- end Files ---
+
+// --- Context enrichers (Phase 2A Task 2) ---
+export {
+  registerContextEnricher,
+  clearContextEnrichers,
+  type ContextEnricher,
+  type ContextEnrichment,
+} from "./tenancy/contextEnrichers";
+// --- end Context enrichers ---

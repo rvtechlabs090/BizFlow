@@ -1,7 +1,14 @@
+import { rmSync } from "node:fs";
+import path from "node:path";
+import { tmpdir } from "node:os";
 import { Pool } from "pg";
 
 /** Drops the throwaway e2e database (retrying while the server's connections drain). */
 export default async function globalTeardown() {
+  const storage = process.env.E2E_STORAGE_DIR;
+  if (storage && path.basename(storage).startsWith("bizos-e2e-storage-") && path.dirname(storage) === path.resolve(tmpdir())) {
+    rmSync(storage, { recursive: true, force: true });
+  }
   const name = process.env.E2E_DB_NAME;
   const migratorUrl = process.env.DATABASE_ADMIN_URL ?? process.env.DATABASE_MIGRATOR_URL;
   if (!name || !name.startsWith("bizos_e2e_") || !migratorUrl) return;

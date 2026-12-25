@@ -36,6 +36,15 @@ describe("parseEnv", () => {
     ).toThrowError(/DATA_ENCRYPTION_KEY/);
   });
 
+  it("requires an absolute FILE_STORAGE_DIR in production only", () => {
+    const prod = { ...valid, NODE_ENV: "production", DATA_ENCRYPTION_KEY: Buffer.from("0123456789abcdef0123456789abcdef").toString("base64") };
+    expect(() => parseEnv({ ...prod, FILE_STORAGE_DIR: "./storage" })).toThrowError(/FILE_STORAGE_DIR/);
+    expect(() => parseEnv({ ...prod })).toThrowError(/FILE_STORAGE_DIR/);
+    expect(parseEnv({ ...prod, FILE_STORAGE_DIR: "/var/lib/bizos/files" }).FILE_STORAGE_DIR).toBe("/var/lib/bizos/files");
+    expect(parseEnv({ ...prod, FILE_STORAGE_DIR: "C:\\data\\files" }).FILE_STORAGE_DIR).toBe("C:\\data\\files");
+    expect(parseEnv({ ...valid, FILE_STORAGE_DIR: "./storage" }).FILE_STORAGE_DIR).toBe("./storage");
+  });
+
   it("rejects placeholder (all-equal-byte) keys in production only", () => {
     const zero = Buffer.alloc(32).toString("base64");
     expect(() =>
@@ -52,6 +61,7 @@ describe("parseEnv", () => {
       parseEnv({
         ...valid,
         NODE_ENV: "production",
+        FILE_STORAGE_DIR: "/var/lib/bizos/files",
         DATA_ENCRYPTION_KEY: Buffer.from(
           "0123456789abcdef0123456789ABCDEF",
         ).toString("base64"),

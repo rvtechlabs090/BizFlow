@@ -19,6 +19,7 @@ const roleIds = z
 export const inviteSchema = z.strictObject({
   email: emailSchema,
   roleIds,
+  employeeId: z.uuid().optional(),
 });
 
 export const memberRolesSchema = z.strictObject({ roleIds });

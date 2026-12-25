@@ -5,6 +5,8 @@ export const CONTEXT_CACHE_TTL_MS = 60_000;
 
 export type ContextBundle = {
   employeeId?: string;
+  departmentIds: readonly string[];
+  branchIds: readonly string[];
   permissions: ReadonlyMap<string, Scope>;
   enabledModules: ReadonlySet<string>;
   subscriptionStatus: string | null;
@@ -64,6 +66,8 @@ export class ContextCache {
       at,
       bundle: Object.freeze({
         employeeId: bundle.employeeId,
+        departmentIds: Object.freeze([...bundle.departmentIds]),
+        branchIds: Object.freeze([...bundle.branchIds]),
         permissions: new Map(bundle.permissions),
         enabledModules: new Set(bundle.enabledModules),
         subscriptionStatus: bundle.subscriptionStatus,

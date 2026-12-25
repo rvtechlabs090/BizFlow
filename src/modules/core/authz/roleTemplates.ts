@@ -1,4 +1,4 @@
-import { allPermissions, type PermissionGrant } from "./catalog";
+import { allPermissions, hrmPermissions, type PermissionGrant } from "./catalog";
 
 export type RoleTemplate = {
   key: string;
@@ -10,6 +10,37 @@ export type RoleTemplate = {
 
 const all = (...codes: string[]): PermissionGrant[] =>
   codes.map((code) => ({ code, scope: "all" as const }));
+const at = (scope: PermissionGrant["scope"], ...codes: string[]): PermissionGrant[] =>
+  codes.map((code) => ({ code, scope }));
+
+const DASH = "core.dashboard.read";
+
+/** Phase 2A HRM grants per role template; roles not listed keep the dashboard only. */
+const hrmGrants: Record<string, PermissionGrant[]> = {
+  hr_manager: all(...hrmPermissions.map((p) => p.code)),
+  hr_officer: all(
+    "hrm.employee.read",
+    "hrm.employee.create",
+    "hrm.employee.update",
+    "hrm.employee.sensitive.read",
+    "hrm.document.read",
+    "hrm.document.manage",
+    "hrm.lifecycle.read",
+    "hrm.lifecycle.manage",
+    "hrm.department.read",
+    "hrm.designation.read",
+  ),
+  department_manager: [
+    ...at("department", "hrm.employee.read"),
+    ...all("hrm.department.read", "hrm.designation.read"),
+  ],
+  employee: [
+    ...at("own", "hrm.employee.read", "hrm.document.read"),
+    ...all("hrm.department.read", "hrm.designation.read"),
+  ],
+  payroll_manager: all("hrm.employee.read", "hrm.employee.sensitive.read"),
+  payroll_officer: all("hrm.employee.read"),
+};
 
 /**
  * Default role templates, copied per tenant at provisioning [05 §4, 03 §5.2].
@@ -18,7 +49,7 @@ const all = (...codes: string[]): PermissionGrant[] =>
  * - owner: every permission in the catalog at scope `all` (computed, so new permissions reach
  *   NEW tenants automatically; backfilling existing tenants is a separate migration concern).
  * - business_admin: everything except `core.tenant.manage`.
- * - all other roles: `core.dashboard.read` only (that permission has no scope, so `all`).
+ * - all other roles: `core.dashboard.read` plus their module grants (Phase 2A: `hrmGrants`).
  *   Each later phase appends its module's permission codes to the relevant templates below.
  */
 const templates: RoleTemplate[] = [
@@ -58,7 +89,7 @@ const templates: RoleTemplate[] = [
       name,
       description,
       isSystem: false,
-      permissions: all("core.dashboard.read"),
+      permissions: [...all(DASH), ...(hrmGrants[key] ?? [])],
     }),
   ),
 ];

@@ -1,6 +1,7 @@
 import "server-only";
 import { redirect } from "next/navigation";
 import { getAppDb, getSessionInfo, loadRequestContext } from "@/modules/core";
+import "./bootstrap";
 import { classifyContextFailure, postAuthDestination } from "./landingRules";
 import { getRequestMeta } from "./request";
 import { getSessionToken } from "./session";

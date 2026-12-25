@@ -23,6 +23,13 @@ module.exports = {
       to: { path: "^src/modules/", pathNot: "^src/modules/core/" },
     },
     {
+      name: "hrm-imports-only-core",
+      comment: "src/modules/hrm may import only core (never attendance, payroll, crm, reports or platform).",
+      severity: "error",
+      from: { path: "^src/modules/hrm/" },
+      to: { path: "^src/modules/(attendance|payroll|crm|reports|platform)/" },
+    },
+    {
       name: "tables-only-in-repo-and-db",
       comment: "Only **/repo/** and **/db/** may import Drizzle table schemas.",
       severity: "error",

@@ -25,6 +25,15 @@ export const rlsTables = [
   "invitations",
   "audit_logs",
   "outbox_events",
+  "files",
+  "departments",
+  "designations",
+  "employees",
+  "employee_emergency_contacts",
+  "employment_history",
+  "employee_documents",
+  "lifecycle_cases",
+  "hrm_counters",
 ] as const satisfies readonly string[];
 
 const TENANT_EXPR =

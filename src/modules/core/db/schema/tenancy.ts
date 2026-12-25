@@ -89,6 +89,10 @@ export const memberships = pgTable(
     // re-activated rather than re-inserted.
     unique("memberships_tenant_id_user_id_key").on(t.tenantId, t.userId),
     index("memberships_user_id_idx").on(t.userId),
+    // One employee <-> at most one login per tenant.
+    uniqueIndex("memberships_tenant_employee_uniq")
+      .on(t.tenantId, t.employeeId)
+      .where(sql`${t.employeeId} is not null`),
     check(
       "memberships_status_check",
       sql.raw(`status in (${inList(membershipStatuses)})`),
@@ -177,6 +181,8 @@ export const invitations = pgTable(
     expiresAt: tstz("expires_at").notNull(),
     acceptedAt: tstz("accepted_at"),
     invitedBy: uuid("invited_by").references(() => users.id),
+    /** Employee to link on acceptance (FK to employees comes with the HRM schema). */
+    employeeId: uuid("employee_id"),
     ...timestamps(),
   },
   (t) => [

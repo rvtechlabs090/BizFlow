@@ -36,6 +36,13 @@ export function pgCode(err: unknown): string | undefined {
   return typeof code === "string" ? code : undefined;
 }
 
+/** The violated constraint name of a Postgres error (also looks through drizzle's `cause`). */
+export function pgConstraint(err: unknown): string | undefined {
+  const e = err as { constraint?: unknown; cause?: { constraint?: unknown } } | undefined;
+  const c = e?.cause?.constraint ?? e?.constraint;
+  return typeof c === "string" ? c : undefined;
+}
+
 /** Awaits `p`, expecting it to reject; returns the rejection (fails if it resolves). */
 export async function rejection(p: Promise<unknown>): Promise<unknown> {
   try {

@@ -1,0 +1,74 @@
+/** Public API of the hrm module. */
+export {
+  listDepartments,
+  listDepartmentHeadOptions,
+  createDepartment,
+  updateDepartment,
+  deleteDepartment,
+  type Department,
+} from "./service/departments";
+export {
+  listDesignations,
+  createDesignation,
+  updateDesignation,
+  deleteDesignation,
+  type Designation,
+} from "./service/designations";
+
+// --- Employees (Phase 2A Task 5) ---
+export {
+  listEmployees,
+  getEmployee,
+  createEmployee,
+  updateEmployee,
+  addEmergencyContact,
+  removeEmergencyContact,
+  listEmploymentHistory,
+  type EmployeeSummary,
+  type EmployeeDetail,
+  type EmergencyContact,
+  type HistoryEntry,
+} from "./service/employees";
+export { nextEmployeeNumber } from "./repo/employeeRepo";
+// --- end Employees ---
+
+// --- Context enricher (Phase 2A Task 6) ---
+export { hrmContextEnricher } from "./service/contextEnricher";
+// --- end Context enricher ---
+// --- CSV import (Phase 2A Task 11) ---
+export { previewEmployeeImport, commitEmployeeImport, getEmployeeImportTemplate, type ImportPreview } from "./service/import";
+export { IMPORT_MAX_BYTES, IMPORT_MAX_ROWS } from "./validation/importSchema";
+// --- end CSV import ---
+// --- Photos and documents (Phase 2A Task 8) ---
+export {
+  setEmployeePhoto,
+  removeEmployeePhoto,
+  openEmployeePhoto,
+  uploadDocument,
+  listDocuments,
+  openDocument,
+  deleteDocument,
+  type EmployeeDocument,
+} from "./service/documents";
+// --- end Photos and documents ---
+// --- Lifecycle (Phase 2A Task 9) ---
+export {
+  startLifecycleCase,
+  toggleChecklistItem,
+  completeLifecycleCase,
+  cancelLifecycleCase,
+  confirmProbation,
+  listLifecycleCases,
+  type LifecycleCase,
+} from "./service/lifecycle";
+export { CHECKLIST_TEMPLATES, type ChecklistItem, type CaseType } from "./validation/lifecycleSchemas";
+// --- end Lifecycle ---
+// --- Login access (Phase 2A Task 10) ---
+export {
+  linkEmployeeLogin,
+  unlinkEmployeeLogin,
+  inviteEmployeeLogin,
+  getEmployeeLoginState,
+  type EmployeeLoginState,
+} from "./service/loginLink";
+// --- end Login access ---

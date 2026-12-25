@@ -7,6 +7,7 @@ import { createDb } from "@/modules/core/db/client";
 import {
   auditLogs,
   branches,
+  files,
   memberships,
   membershipRoles,
   roles,
@@ -14,6 +15,7 @@ import {
   tenantModules,
   users,
 } from "@/modules/core/db/schema";
+import { departments, employeeDocuments, employees } from "@/modules/hrm/db/schema";
 import { setTenantContext, withTenant } from "@/modules/core/tenancy/withTenant";
 import { createTestDatabase, pgCode, rejection, type TestDatabase } from "./helpers/db";
 import { describeTenantIsolation } from "./helpers/tenantIsolation";
@@ -249,5 +251,54 @@ describe("withTenant", () => {
         entityType: "test",
       }),
     selectAll: (q) => q.select().from(auditLogs),
+  });
+
+  // HRM tables (Phase 2A).
+  const newEmployee = (w: { tenantId: string }) => ({
+    id: newId(),
+    tenantId: w.tenantId,
+    employeeNo: `E-${newId()}`,
+    firstName: "A",
+    lastName: "B",
+    fullName: "A B",
+    employmentType: "permanent" as const,
+    joinedOn: "2026-01-01",
+  });
+
+  describeTenantIsolation({
+    ...base,
+    table: "departments",
+    insertFor: (tx, w) => tx.insert(departments).values({ tenantId: w.tenantId, name: `d-${newId()}` }),
+    selectAll: (q) => q.select().from(departments),
+  });
+
+  describeTenantIsolation({
+    ...base,
+    table: "employees",
+    insertFor: (tx, w) => tx.insert(employees).values(newEmployee(w)),
+    selectAll: (q) => q.select().from(employees),
+  });
+
+  describeTenantIsolation({
+    ...base,
+    table: "employee_documents", // composite FKs to employees and files
+    insertFor: async (tx, w) => {
+      const emp = newEmployee(w);
+      const fileId = newId();
+      await tx.insert(employees).values(emp);
+      await tx.insert(files).values({
+        id: fileId,
+        tenantId: w.tenantId,
+        storageKey: `k-${fileId}`,
+        originalName: "x.pdf",
+        mime: "application/pdf",
+        size: 10,
+        sha256: "0".repeat(64),
+      });
+      await tx
+        .insert(employeeDocuments)
+        .values({ tenantId: w.tenantId, employeeId: emp.id, type: "other", fileId, title: "T" });
+    },
+    selectAll: (q) => q.select().from(employeeDocuments),
   });
 });
