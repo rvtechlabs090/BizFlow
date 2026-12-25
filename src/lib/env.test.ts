@@ -108,6 +108,13 @@ describe("parseEnv", () => {
     );
   });
 
+  it("EVENTS_CRON_SECRET is optional and needs 32+ chars when set", () => {
+    expect(parseEnv(valid).EVENTS_CRON_SECRET).toBeUndefined();
+    expect(parseEnv({ ...valid, EVENTS_CRON_SECRET: "" }).EVENTS_CRON_SECRET).toBeUndefined();
+    expect(parseEnv({ ...valid, EVENTS_CRON_SECRET: "s".repeat(32) }).EVENTS_CRON_SECRET).toBe("s".repeat(32));
+    expect(() => parseEnv({ ...valid, EVENTS_CRON_SECRET: "short" })).toThrowError(/EVENTS_CRON_SECRET/);
+  });
+
   it("defaults TRUSTED_PROXY_COUNT to 1 and validates it", () => {
     expect(parseEnv(valid).TRUSTED_PROXY_COUNT).toBe(1);
     expect(parseEnv({ ...valid, TRUSTED_PROXY_COUNT: "0" }).TRUSTED_PROXY_COUNT).toBe(0);
