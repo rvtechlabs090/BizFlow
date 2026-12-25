@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { newId } from "@/lib/ids";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { auditLogs, branches, tenantModules } from "@/modules/core/db/schema";
@@ -28,8 +28,13 @@ describe("hrm departments and designations", () => {
   let ctxB: RequestContext;
   let n = 0;
 
-  const audits = (tenantId: string, action: string) =>
-    asTenant(t.migratorDb, tenantId, (tx) => tx.select().from(auditLogs).where(eq(auditLogs.action, action)));
+  const audits = (tenantId: string, action: string, entityId: string) =>
+    asTenant(t.migratorDb, tenantId, (tx) =>
+      tx
+        .select()
+        .from(auditLogs)
+        .where(and(eq(auditLogs.action, action), eq(auditLogs.entityId, entityId))),
+    );
   const addEmployee = async (tenantId: string, over: Record<string, unknown> = {}) => {
     const id = newId();
     await asTenant(t.migratorDb, tenantId, (tx) =>
@@ -76,12 +81,12 @@ describe("hrm departments and designations", () => {
       expect(u).toMatchObject({ name: "Finance and Accounts", code: null });
       await deleteDepartment(ctxA, d.id);
       expect(await listDepartments(ctxA)).toEqual([]);
-      const [c] = await audits(a.tenantId, "department.created");
+      const [c] = await audits(a.tenantId, "department.created", d.id);
       expect(c).toMatchObject({ entityType: "department", entityId: d.id });
-      const [up] = await audits(a.tenantId, "department.updated");
+      const [up] = await audits(a.tenantId, "department.updated", d.id);
       expect(up!.before).toMatchObject({ name: "Finance" });
       expect(up!.after).toMatchObject({ name: "Finance and Accounts" });
-      expect((await audits(a.tenantId, "department.deleted")).length).toBe(1);
+      expect((await audits(a.tenantId, "department.deleted", d.id)).length).toBe(1);
     });
 
     it("rejects duplicate names case-insensitively (create and update)", async () => {
@@ -164,6 +169,27 @@ describe("hrm departments and designations", () => {
       }
     });
 
+    it("an unchanged head or branch skips re-validation (a since-exited head does not block other edits)", async () => {
+      const head = await addEmployee(a.tenantId, { fullName: "Soon Gone" });
+      const branchId = await addBranch(a.tenantId);
+      const d = await createDepartment(ctxA, { name: "Skip Recheck", headEmployeeId: head, branchId });
+      await asTenant(t.migratorDb, a.tenantId, (tx) =>
+        tx.update(employees).set({ status: "resigned", leftOn: "2026-02-01" }).where(eq(employees.id, head)),
+      );
+      const u = await updateDepartment(ctxA, d.id, { name: "Skip Recheck 2", headEmployeeId: head, branchId });
+      expect(u).toMatchObject({ name: "Skip Recheck 2", headEmployeeId: head, branchId });
+      // choosing the exited employee as head of ANOTHER department is still validated
+      const other = await createDepartment(ctxA, { name: "Skip Other" });
+      expect(await rejection(updateDepartment(ctxA, other.id, { headEmployeeId: head }))).toBeInstanceOf(ValidationError);
+    });
+
+    it("malformed ids are NotFound, not a database error", async () => {
+      expect(await rejection(updateDepartment(ctxA, "not-a-uuid", { name: "X" }))).toBeInstanceOf(NotFoundError);
+      expect(await rejection(deleteDepartment(ctxA, "not-a-uuid"))).toBeInstanceOf(NotFoundError);
+      expect(await rejection(updateDesignation(ctxA, "not-a-uuid", { title: "X" }))).toBeInstanceOf(NotFoundError);
+      expect(await rejection(deleteDesignation(ctxA, "not-a-uuid"))).toBeInstanceOf(NotFoundError);
+    });
+
     it("delete is blocked by children or employees", async () => {
       const parent = await createDepartment(ctxA, { name: "Has kids" });
       const kid = await createDepartment(ctxA, { name: "Kid", parentId: parent.id });
@@ -196,8 +222,9 @@ describe("hrm departments and designations", () => {
       expect((await listDesignations(ctxA)).map((x) => x.title)).toEqual(["Accountant", "Finance Manager"]);
       await addEmployee(a.tenantId, { designationId: d.id });
       expect((await listDesignations(ctxA)).find((x) => x.id === d.id)!.employeeCount).toBe(1);
-      expect((await audits(a.tenantId, "designation.created")).length).toBe(2);
-      const [up] = await audits(a.tenantId, "designation.updated");
+      expect((await audits(a.tenantId, "designation.created", d.id)).length).toBe(1);
+      expect((await audits(a.tenantId, "designation.created", boss.id)).length).toBe(1);
+      const [up] = await audits(a.tenantId, "designation.updated", d.id);
       expect(up!.after).toMatchObject({ reportsToDesignationId: boss.id });
     });
 
@@ -220,6 +247,20 @@ describe("hrm departments and designations", () => {
       expect(await rejection(updateDesignation(ctxA, x.id, { reportsToDesignationId: x.id }))).toMatchObject({ code: "DESIGNATION_CYCLE" });
     });
 
+    it("two concurrent updates that would together form a designation cycle leave it acyclic", async () => {
+      for (let round = 0; round < 5; round++) {
+        const X = await createDesignation(ctxA, { title: `Race DX${round}` });
+        const Y = await createDesignation(ctxA, { title: `Race DY${round}` });
+        const res = await Promise.allSettled([
+          updateDesignation(ctxA, X.id, { reportsToDesignationId: Y.id }),
+          updateDesignation(ctxA, Y.id, { reportsToDesignationId: X.id }),
+        ]);
+        expect(res.filter((r) => r.status === "fulfilled").length).toBe(1);
+        const rejected = res.find((r) => r.status === "rejected") as PromiseRejectedResult;
+        expect(rejected.reason).toMatchObject({ code: "DESIGNATION_CYCLE" });
+      }
+    });
+
     it("delete is blocked while in use", async () => {
       const boss = await createDesignation(ctxA, { title: "Del boss" });
       const sub = await createDesignation(ctxA, { title: "Del sub", reportsToDesignationId: boss.id });
@@ -229,7 +270,8 @@ describe("hrm departments and designations", () => {
       await asTenant(t.migratorDb, a.tenantId, (tx) => tx.update(employees).set({ designationId: null }).where(eq(employees.id, eid)));
       await deleteDesignation(ctxA, sub.id);
       await deleteDesignation(ctxA, boss.id);
-      expect((await audits(a.tenantId, "designation.deleted")).length).toBe(2);
+      expect((await audits(a.tenantId, "designation.deleted", sub.id)).length).toBe(1);
+      expect((await audits(a.tenantId, "designation.deleted", boss.id)).length).toBe(1);
     });
   });
 });

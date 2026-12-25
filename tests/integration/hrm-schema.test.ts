@@ -14,11 +14,18 @@ import {
   employmentHistory,
   lifecycleCases,
 } from "@/modules/hrm/db/schema";
-import { asTenant, createTestDatabase, pgCode, rejection, type TestDatabase } from "./helpers/db";
+import { asTenant, createTestDatabase, pgCode, pgConstraint, rejection, type TestDatabase } from "./helpers/db";
 
 const FK_VIOLATION = "23503";
 const UNIQUE_VIOLATION = "23505";
 const CHECK_VIOLATION = "23514";
+
+/** Asserts an FK violation of the named constraint. */
+async function expectFk(p: Promise<unknown>, constraint: string) {
+  const err = await rejection(p);
+  expect(pgCode(err)).toBe(FK_VIOLATION);
+  expect(pgConstraint(err)).toBe(constraint);
+}
 
 describe("hrm schema", () => {
   let t: TestDatabase;
@@ -115,24 +122,19 @@ describe("hrm schema", () => {
   it("composite FKs reject a department, manager, branch or file of another tenant", async () => {
     const deptB = newId();
     await asTenant(t.migratorDb, B, (tx) => tx.insert(departments).values({ id: deptB, tenantId: B, name: "Ops" }));
-    expect(pgCode(await rejection(insertEmp(A, { departmentId: deptB })))).toBe(FK_VIOLATION);
+    await expectFk(insertEmp(A, { departmentId: deptB }), "employees_department_fk");
 
     const empB = emp(B);
     await asTenant(t.migratorDb, B, (tx) => tx.insert(employees).values(empB));
-    expect(pgCode(await rejection(insertEmp(A, { managerEmployeeId: empB.id })))).toBe(FK_VIOLATION);
+    await expectFk(insertEmp(A, { managerEmployeeId: empB.id }), "employees_manager_fk");
 
     const branchB = newId();
     await asTenant(t.migratorDb, B, (tx) => tx.insert(branches).values({ id: branchB, tenantId: B, name: "HQ" }));
-    expect(pgCode(await rejection(insertEmp(A, { branchId: branchB })))).toBe(FK_VIOLATION);
-    expect(
-      pgCode(
-        await rejection(
-          asTenant(t.migratorDb, A, (tx) =>
-            tx.insert(departments).values({ tenantId: A, name: "Branchy", branchId: branchB }),
-          ),
-        ),
-      ),
-    ).toBe(FK_VIOLATION);
+    await expectFk(insertEmp(A, { branchId: branchB }), "employees_branch_fk");
+    await expectFk(
+      asTenant(t.migratorDb, A, (tx) => tx.insert(departments).values({ tenantId: A, name: "Branchy", branchId: branchB })),
+      "departments_branch_fk",
+    );
 
     const fileB = newId();
     await asTenant(t.migratorDb, B, (tx) =>
@@ -146,7 +148,7 @@ describe("hrm schema", () => {
         sha256: "0".repeat(64),
       }),
     );
-    expect(pgCode(await rejection(insertEmp(A, { photoFileId: fileB })))).toBe(FK_VIOLATION);
+    await expectFk(insertEmp(A, { photoFileId: fileB }), "employees_photo_file_fk");
   });
 
   it("parent, head, reports-to and child-table FKs reject rows of another tenant", async () => {
@@ -159,19 +161,19 @@ describe("hrm schema", () => {
       await tx.insert(employees).values(empB);
     });
     const inA = (fn: Parameters<typeof asTenant>[2]) => asTenant(t.migratorDb, A, fn);
-    const fk = async (p: Promise<unknown>) => expect(pgCode(await rejection(p))).toBe(FK_VIOLATION);
-    await fk(inA((tx) => tx.insert(departments).values({ tenantId: A, name: `x-${newId()}`, parentId: deptB })));
-    await fk(inA((tx) => tx.insert(departments).values({ tenantId: A, name: `y-${newId()}`, headEmployeeId: empB.id })));
-    await fk(inA((tx) => tx.insert(designations).values({ tenantId: A, title: `z-${newId()}`, reportsToDesignationId: desigB })));
-    await fk(inA((tx) => tx.insert(employees).values(emp(A, { designationId: desigB }) as typeof employees.$inferInsert)));
-    await fk(inA((tx) => tx.insert(employeeEmergencyContacts).values({ tenantId: A, employeeId: empB.id, name: "n", relationship: "r", phone: "1" })));
-    await fk(inA((tx) => tx.insert(employmentHistory).values({ tenantId: A, employeeId: empB.id, effectiveOn: "2026-01-01", changeType: "join" })));
-    await fk(inA((tx) => tx.insert(lifecycleCases).values({ tenantId: A, employeeId: empB.id, type: "onboarding" })));
+    const fk = expectFk;
+    await fk(inA((tx) => tx.insert(departments).values({ tenantId: A, name: `x-${newId()}`, parentId: deptB })), "departments_parent_fk");
+    await fk(inA((tx) => tx.insert(departments).values({ tenantId: A, name: `y-${newId()}`, headEmployeeId: empB.id })), "departments_head_fk");
+    await fk(inA((tx) => tx.insert(designations).values({ tenantId: A, title: `z-${newId()}`, reportsToDesignationId: desigB })), "designations_reports_to_fk");
+    await fk(inA((tx) => tx.insert(employees).values(emp(A, { designationId: desigB }) as typeof employees.$inferInsert)), "employees_designation_fk");
+    await fk(inA((tx) => tx.insert(employeeEmergencyContacts).values({ tenantId: A, employeeId: empB.id, name: "n", relationship: "r", phone: "1" })), "employee_emergency_contacts_employee_fk");
+    await fk(inA((tx) => tx.insert(employmentHistory).values({ tenantId: A, employeeId: empB.id, effectiveOn: "2026-01-01", changeType: "join" })), "employment_history_employee_fk");
+    await fk(inA((tx) => tx.insert(lifecycleCases).values({ tenantId: A, employeeId: empB.id, type: "onboarding" })), "lifecycle_cases_employee_fk");
     const fileA = newId();
     await asTenant(t.migratorDb, A, (tx) =>
       tx.insert(files).values({ id: fileA, tenantId: A, storageKey: `k-${fileA}`, originalName: "d.pdf", mime: "application/pdf", size: 1, sha256: "0".repeat(64) }),
     );
-    await fk(inA((tx) => tx.insert(employeeDocuments).values({ tenantId: A, employeeId: empB.id, type: "other", fileId: fileA, title: "t" })));
+    await fk(inA((tx) => tx.insert(employeeDocuments).values({ tenantId: A, employeeId: empB.id, type: "other", fileId: fileA, title: "t" })), "employee_documents_employee_fk");
   });
 
   it("history change_type, document type and lifecycle type/status CHECKs reject invalid values", async () => {
@@ -209,6 +211,7 @@ describe("hrm schema", () => {
       ),
     );
     expect(pgCode(bad)).toBe(FK_VIOLATION);
+    expect(pgConstraint(bad)).toBe("memberships_employee_fk");
     await asTenant(t.migratorDb, A, (tx) =>
       tx.insert(memberships).values({ tenantId: A, userId: userA, status: "active", employeeId: empA.id }),
     );
@@ -223,7 +226,7 @@ describe("hrm schema", () => {
           employeeId,
         } as typeof invitations.$inferInsert),
       );
-    expect(pgCode(await rejection(inv(empB.id)))).toBe(FK_VIOLATION);
+    await expectFk(inv(empB.id), "invitations_employee_fk");
     await inv(empA.id);
   });
 

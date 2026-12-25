@@ -16,15 +16,17 @@ export default async function DepartmentsPage() {
     assertPermission(ctx, "hrm.department.read");
     const canManage = ctx.permissions.has("hrm.department.manage");
     const departments = await listDepartments(ctx);
+    // Branch names need core.dashboard.read; callers without it see no name rather than a placeholder.
+    const branchList = ctx.permissions.has("core.dashboard.read") ? await listBranches(ctx) : [];
     const options: DepartmentOptions | null = canManage
       ? {
           departments: departments.map((d) => ({ id: d.id, name: d.name })),
           heads: (await listDepartmentHeadOptions(ctx)).map((h) => ({ id: h.id, label: `${h.fullName} (${h.employeeNo})` })),
-          branches: (await listBranches(ctx)).map((b) => ({ id: b.id, name: b.name })),
+          branches: branchList.map((b) => ({ id: b.id, name: b.name })),
         }
       : null;
     const nameOf = new Map(departments.map((d) => [d.id, d.name]));
-    const branchName = new Map((options?.branches ?? []).map((b) => [b.id, b.name]));
+    const branchName = new Map(branchList.map((b) => [b.id, b.name]));
     return (
       <section className="grid gap-4" aria-labelledby="departments-heading">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -65,7 +67,7 @@ export default async function DepartmentsPage() {
                     <TableCell>{d.code ?? "Not set"}</TableCell>
                     <TableCell>{d.parentId ? (nameOf.get(d.parentId) ?? "Unknown") : "None"}</TableCell>
                     <TableCell>{d.headName ?? "None"}</TableCell>
-                    <TableCell>{d.branchId ? (branchName.get(d.branchId) ?? "Assigned") : "Any"}</TableCell>
+                    <TableCell>{d.branchId ? (branchName.get(d.branchId) ?? "—") : "Any"}</TableCell>
                     <TableCell className="text-right">{d.employeeCount}</TableCell>
                     {options && (
                       <TableCell className="text-right">

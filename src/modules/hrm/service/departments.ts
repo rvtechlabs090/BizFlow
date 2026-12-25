@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
 import {
   assertModule,
@@ -37,6 +38,10 @@ const audited = (d: DepartmentRow) => ({
   headEmployeeId: d.headEmployeeId,
   branchId: d.branchId,
 });
+
+const assertId = (id: string) => {
+  if (!z.uuid().safeParse(id).success) throw new NotFoundError("Department not found");
+};
 
 const guard = (ctx: RequestContext, code: string) => {
   assertModule(ctx, "hrm");
@@ -113,6 +118,7 @@ export async function updateDepartment(
   db: Db = getAppDb(),
 ): Promise<Department> {
   guard(ctx, "hrm.department.manage");
+  assertId(id);
   const patch = parseOrThrow(departmentPatchSchema, input);
   let scopeChanged = false;
   const out = await withTenant(
@@ -151,6 +157,7 @@ export async function updateDepartment(
 /** Needs `hrm.department.manage`. Blocked while the department has employees or sub-departments. */
 export async function deleteDepartment(ctx: RequestContext, id: string, db: Db = getAppDb()): Promise<void> {
   guard(ctx, "hrm.department.manage");
+  assertId(id);
   await withTenant(
     ctx.tenantId,
     async (tx) => {

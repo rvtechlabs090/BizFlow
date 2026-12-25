@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { ConflictError, NotFoundError } from "@/lib/errors";
 import {
   assertModule,
@@ -31,6 +32,10 @@ const audited = (d: DesignationRow) => ({
   level: d.level,
   reportsToDesignationId: d.reportsToDesignationId,
 });
+
+const assertId = (id: string) => {
+  if (!z.uuid().safeParse(id).success) throw new NotFoundError("Designation not found");
+};
 
 const guard = (ctx: RequestContext, code: string) => {
   assertModule(ctx, "hrm");
@@ -84,6 +89,7 @@ export async function updateDesignation(
   db: Db = getAppDb(),
 ): Promise<Designation> {
   guard(ctx, "hrm.designation.manage");
+  assertId(id);
   const patch = parseOrThrow(designationPatchSchema, input);
   return withTenant(
     ctx.tenantId,
@@ -115,6 +121,7 @@ export async function updateDesignation(
 /** Needs `hrm.designation.manage`. Blocked while employees (or other designations) use it. */
 export async function deleteDesignation(ctx: RequestContext, id: string, db: Db = getAppDb()): Promise<void> {
   guard(ctx, "hrm.designation.manage");
+  assertId(id);
   await withTenant(
     ctx.tenantId,
     async (tx) => {
