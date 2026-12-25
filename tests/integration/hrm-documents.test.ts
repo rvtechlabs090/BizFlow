@@ -105,6 +105,26 @@ describe("hrm photos and documents", () => {
     expect(await audits(tenantId, "employee_document.deleted")).toHaveLength(1);
   });
 
+  it("a failing byte discard after commit is logged as a warning and does not fail the delete", async () => {
+    const tenantId = await newTenant();
+    const ctx = await ctxWithHrm(t, tenantId, [DM, DR]);
+    const emp = await mkEmployee(t, tenantId);
+    const doc = await uploadDocument(ctx, emp, meta, { data: pdf, originalName: "x.pdf" }, t.appDb);
+    const del = vi.spyOn(getFileStorage(), "delete").mockRejectedValueOnce(new Error("disk gone"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      await deleteDocument(ctx, doc.id, t.appDb);
+      await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(1));
+      const line = String(warn.mock.calls[0]![0]);
+      expect(line).toContain("could not delete stored file bytes");
+      expect(line).toContain("disk gone");
+    } finally {
+      warn.mockRestore();
+      del.mockRestore();
+    }
+    expect(await listDocuments(ctx, emp, t.appDb)).toEqual([]);
+  });
+
   it("rejects hostile uploads: renamed exe, empty, oversize, bad metadata", async () => {
     const tenantId = await newTenant();
     const ctx = await ctxWithHrm(t, tenantId, [DM, DR]);
@@ -330,8 +350,12 @@ describe("hrm photos and documents", () => {
       const cd = r.headers.get("content-disposition")!;
       expect(cd.slice(cd.indexOf("''") + 2)).toBe("a%22%0D%0AX-Evil%3A%201%3Bb.pdf");
       expect(r.headers.get("x-evil")).toBeNull();
+      const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
       const boom = await respondWithFile(async () => ctx, async () => { throw new Error("secret /path"); }, "attachment");
       expect(boom.status).toBe(500);
+      expect(errSpy).toHaveBeenCalledTimes(1);
+      expect(String(errSpy.mock.calls[0]![0])).toContain("file download failed");
+      errSpy.mockRestore();
       expect(await boom.text()).toBe('{"error":"Server error"}');
       expect(boom.headers.get("x-content-type-options")).toBe("nosniff");
       expect(boom.headers.get("cache-control")).toBe("private, no-store");

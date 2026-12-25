@@ -290,22 +290,23 @@ describe("hrm lifecycle service", () => {
     expect(rows).toHaveLength(1);
   });
 
-  const ago = (days: number) => new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+  /** Tenant-timezone (Asia/Colombo) date `days` from today; negative for the past. */
+  const daysFromNow = (days: number) => new Date(Date.parse(`${today()}T00:00:00Z`) + days * 86400000).toISOString().slice(0, 10);
 
   it("rejects dates too far ahead and a notice date before joining", async () => {
     const tenantId = await newTenant();
     const ctx = await ctxWithHrm(t, tenantId, ALL);
     const id = await emp(tenantId, { joinedOn: "2026-02-10" });
-    expect(await rejection(startLifecycleCase(ctx, id, resign({ lastWorkingDay: ago(400) }), t.appDb))).toBeInstanceOf(ValidationError);
+    expect(await rejection(startLifecycleCase(ctx, id, resign({ lastWorkingDay: daysFromNow(400) }), t.appDb))).toBeInstanceOf(ValidationError);
     expect(await rejection(startLifecycleCase(ctx, id, resign({ noticeDate: "2026-02-01", lastWorkingDay: "2026-03-01" }), t.appDb))).toBeInstanceOf(ValidationError);
-    await expect(startLifecycleCase(ctx, id, resign({ noticeDate: "2026-02-10", lastWorkingDay: ago(300) }), t.appDb)).resolves.toBeTruthy();
+    await expect(startLifecycleCase(ctx, id, resign({ noticeDate: "2026-02-10", lastWorkingDay: daysFromNow(300) }), t.appDb)).resolves.toBeTruthy();
   });
 
   it("cannot complete an exit before the last working day", async () => {
     const tenantId = await newTenant();
     const ctx = await ctxWithHrm(t, tenantId, ALL);
     const id = await emp(tenantId);
-    const c = await startLifecycleCase(ctx, id, resign({ noticeDate: undefined, lastWorkingDay: ago(10) }), t.appDb);
+    const c = await startLifecycleCase(ctx, id, resign({ noticeDate: undefined, lastWorkingDay: daysFromNow(10) }), t.appDb);
     expect(((await rejection(completeLifecycleCase(ctx, c.id, {}, t.appDb))) as ConflictError).code).toBe("LAST_DAY_IN_FUTURE");
     expect((await row(tenantId, id)).status).toBe("on_notice");
     const d = await emp(tenantId);

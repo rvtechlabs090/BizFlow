@@ -35,16 +35,16 @@ export function LoginAccess({ employeeId, exited, linked, linkable, roles, canUn
           This person sees their own record when they sign in. Unlinking does not disable the login; manage that under Users.
         </p>
         {canUnlink && (
-        <div>
-          <ConfirmDialog
-            trigger={<Button variant="outline">Unlink login</Button>}
-            title="Unlink this login?"
-            description={`${linked.email ?? "This login"} will no longer be connected to this employee record and will lose self-service access to it.`}
-            confirmLabel="Unlink"
-            destructive
-            onConfirm={() => unlinkEmployeeLoginAction(employeeId)}
-          />
-        </div>
+          <div>
+            <ConfirmDialog
+              trigger={<Button variant="outline">Unlink login</Button>}
+              title="Unlink this login?"
+              description={`${linked.email ?? "This login"} will no longer be connected to this employee record and will lose self-service access to it.`}
+              confirmLabel="Unlink"
+              destructive
+              onConfirm={() => unlinkEmployeeLoginAction(employeeId)}
+            />
+          </div>
         )}
       </div>
     );

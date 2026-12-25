@@ -237,10 +237,7 @@ export async function completeLifecycleCase(
   await withTenant(
     ctx.tenantId,
     async (tx) => {
-      // Same order as the CSV import (employees, then departments): no deadlock, and a department
-      // cannot be handed to an employee who is exiting in parallel.
       await lockTenantKey(tx, ctx.tenantId, "employees");
-      await lockTenantScope(tx, ctx.tenantId, "departments");
       const { c, emp } = await openCaseFor(tx, ctx, caseId);
       if (c.type !== "resignation" && data.exitStatus !== undefined) {
         throw fieldError("exitStatus", "Only a resignation can be completed as resigned or retired");
@@ -258,6 +255,9 @@ export async function completeLifecycleCase(
         return;
       }
 
+      // Exits only (not onboarding): same order as the CSV import (employees, then departments), so
+      // no deadlock, and a department cannot be handed to an employee who is exiting in parallel.
+      await lockTenantScope(tx, ctx.tenantId, "departments");
       if (EXITED.includes(emp.status)) throw new ConflictError("EMPLOYEE_EXITED", "This employee has left");
       const today = todayIn(await tenantTimezone(tx, ctx.tenantId));
       if (c.lastWorkingDay! > today) {

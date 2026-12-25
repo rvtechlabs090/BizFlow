@@ -1,3 +1,4 @@
+import { logger } from "@/lib/logger";
 import { ForbiddenError, NotFoundError, UnauthenticatedError, ValidationError } from "@/lib/errors";
 import type { RequestContext } from "@/modules/core";
 
@@ -32,6 +33,10 @@ export function cookieValue(header: string | null, name: string): string | undef
   return undefined;
 }
 
+/** Server-side log only; the client always gets the generic body. */
+const logFailure = (msg: string, err: unknown) =>
+  logger.error(msg, { error: err instanceof Error ? err.message : "unknown" });
+
 /**
  * Permission-checked file download. No session -> 401 JSON; every unreadable file (out of scope,
  * other tenant, hidden from the employee, missing permission, bad id) -> 404.
@@ -47,6 +52,7 @@ export async function respondWithFile(
   } catch (err) {
     if (err instanceof UnauthenticatedError) return json(401, { error: "Unauthenticated" });
     if (err instanceof ForbiddenError) return json(403, { error: "Forbidden" });
+    logFailure("file request context failed", err);
     return json(500, { error: "Server error" });
   }
   try {
@@ -64,6 +70,7 @@ export async function respondWithFile(
     if (err instanceof NotFoundError || err instanceof ForbiddenError || err instanceof ValidationError) {
       return json(404, { error: "Not found" });
     }
+    logFailure("file download failed", err);
     return json(500, { error: "Server error" });
   }
 }
