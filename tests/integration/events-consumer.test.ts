@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
 import { createDb } from "@/modules/core/db/client";
 import { branches, outboxEvents } from "@/modules/core/db/schema";
@@ -111,11 +111,43 @@ describe("outbox consumer", () => {
     expect([...count.values()].every((n) => n === 1)).toBe(true);
   });
 
-  it("marks events with no handler processed", async () => {
-    await publish(fx.a.tenantId, "Nobody");
-    expect(await run()).toMatchObject({ processed: 1, failed: 0 });
-    const [e] = await row(fx.a.tenantId, "Nobody");
+  it("leaves events with no handler untouched until a handler is registered", async () => {
+    await publish(fx.a.tenantId, "Later");
+    expect(await run()).toMatchObject({ processed: 0, failed: 0, poisoned: 0, skippedUnhandled: 1 });
+    let [e] = await row(fx.a.tenantId, "Later");
+    expect(e).toMatchObject({ processedAt: null, attempts: 0 });
+    let calls = 0;
+    registerEventHandler("Later", "h", async () => {
+      calls++;
+    });
+    expect(await run()).toMatchObject({ processed: 1, skippedUnhandled: 0 });
+    [e] = await row(fx.a.tenantId, "Later");
     expect(e?.processedAt).not.toBeNull();
+    expect(calls).toBe(1);
+  });
+
+  it("a failure outside the savepoint (bad tenant) is counted and does not stop other tenants", async () => {
+    await publish(fx.a.tenantId, "Next");
+    registerEventHandler("Next", "h", async () => {});
+    const r = await processOutboxBatch({ db: t.appDb, tenantIds: ["not-a-uuid", fx.a.tenantId] });
+    expect(r).toMatchObject({ tenants: 2, processed: 1, failed: 1 });
+  });
+
+  it("never logs the error message (pg messages can embed personal data)", async () => {
+    await publish(fx.a.tenantId, "Leak");
+    registerEventHandler("Leak", "h", async () => {
+      throw new Error("duplicate key value (nic)=(199012345678)");
+    });
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await run();
+      const out = spy.mock.calls.map((c) => String(c[0])).join("\n");
+      expect(out).toContain("outbox handler failed");
+      expect(out).toContain('"handler":"h"');
+      expect(out).not.toContain("199012345678");
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("redelivery (processed_at reset) runs the handlers again: at-least-once", async () => {
@@ -145,6 +177,7 @@ describe("outbox consumer", () => {
 
   it("without tenantIds it iterates the active tenants", async () => {
     await publish(fx.a.tenantId, "Auto");
+    registerEventHandler("Auto", "h", async () => {});
     const r = await processOutboxBatch({ db: t.appDb });
     expect(r.tenants).toBeGreaterThanOrEqual(2);
     expect(r.processed).toBe(1);

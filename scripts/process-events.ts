@@ -7,6 +7,8 @@ nextEnv.loadEnvConfig(process.cwd());
 
 async function main(): Promise<number> {
   const { closeDbPools, processOutboxBatch } = await import("../src/modules/core");
+  const { registerEventHandlers } = await import("../src/app/_lib/eventBootstrap");
+  registerEventHandlers();
   try {
     const result = await processOutboxBatch();
     logger.info("events processed", result);

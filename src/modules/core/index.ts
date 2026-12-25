@@ -149,5 +149,5 @@ export {
   type EventHandler,
   type OutboxEvent,
 } from "./events/registry";
-export { processOutboxBatch, MAX_ATTEMPTS, type OutboxBatchResult } from "./events/consumer";
+export { processOutboxBatch, safeErr, MAX_ATTEMPTS, type OutboxBatchResult } from "./events/consumer";
 // --- end Event consumer ---

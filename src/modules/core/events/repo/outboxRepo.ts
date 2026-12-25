@@ -22,11 +22,14 @@ export async function lockPendingEvents(
   tx: Tx,
   maxAttempts: number,
   limit: number,
+  types: string[],
 ): Promise<PendingEvent[]> {
+  if (types.length === 0) return [];
   const res = await tx.execute<{ id: string; tenant_id: string; type: string; payload: unknown }>(sql`
     select id, tenant_id, type, payload
     from outbox_events
     where processed_at is null and attempts < ${maxAttempts}
+      and type = any(${sql.param(types)}::text[])
     order by created_at, id
     limit ${limit}
     for update skip locked
@@ -46,6 +49,15 @@ export async function incrementAttempts(tx: Tx, id: string): Promise<number> {
     .where(eq(outboxEvents.id, id))
     .returning({ attempts: outboxEvents.attempts });
   return r?.attempts ?? 0;
+}
+
+/** Pending events of the current tenant whose type has no registered handler (left untouched). */
+export async function countUnhandled(tx: Tx, types: string[]): Promise<number> {
+  const res = await tx.execute<{ n: string }>(sql`
+    select count(*)::text as n from outbox_events
+    where processed_at is null and not (type = any(${sql.param(types)}::text[]))
+  `);
+  return Number(res.rows[0]?.n ?? 0);
 }
 
 /** Unprocessed events of the current tenant that ran out of attempts. */

@@ -2,9 +2,12 @@ import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { env } from "@/lib/env";
 import { logger } from "@/lib/logger";
-import { processOutboxBatch } from "@/modules/core";
+import { processOutboxBatch, safeErr } from "@/modules/core";
+import { registerEventHandlers } from "@/app/_lib/eventBootstrap";
 
 export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+export const maxDuration = 60;
 
 const NO_STORE = { "Cache-Control": "no-store" };
 
@@ -26,10 +29,11 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: false }, { status: 401, headers: NO_STORE });
   }
   try {
-    const result = await processOutboxBatch();
+    registerEventHandlers();
+    const result = await processOutboxBatch({ limitPerTenant: 50 });
     return NextResponse.json({ ok: true, ...result }, { status: 200, headers: NO_STORE });
   } catch (err) {
-    logger.error("outbox batch failed", { message: err instanceof Error ? err.message : String(err) });
+    logger.error("outbox batch failed", safeErr(err));
     return NextResponse.json({ ok: false }, { status: 500, headers: NO_STORE });
   }
 }

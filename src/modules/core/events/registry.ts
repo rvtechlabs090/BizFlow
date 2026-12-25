@@ -20,6 +20,10 @@ export function registerEventHandler(type: string, name: string, handler: EventH
   byName.set(name, { name, handler });
 }
 
+export function listRegisteredTypes(): string[] {
+  return [...registry.entries()].filter(([, m]) => m.size > 0).map(([t]) => t);
+}
+
 export function listEventHandlers(type: string): readonly Entry[] {
   return [...(registry.get(type)?.values() ?? [])];
 }
