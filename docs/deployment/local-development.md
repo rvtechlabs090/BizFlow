@@ -18,7 +18,7 @@ npm run dev              # http://localhost:3000
 
 - App: <http://localhost:3000>
 - Mailpit (catches all outgoing mail: verification, reset and invitation links): <http://localhost:8025> (SMTP on port 1025)
-- Postgres: `localhost:5433` (`POSTGRES_HOST_PORT`); roles `bizos_app` (runtime) and `bizos_migrator` (schema owner) are created by `docker/initdb`.
+- Postgres: `localhost:5433` (bound to 127.0.0.1) (`POSTGRES_HOST_PORT`); roles `bizos_app` (runtime) and `bizos_migrator` (schema owner) are created by `docker/initdb`.
 
 Then open `/register`, create a business owner, open the verification link in Mailpit, log in and finish `/onboarding`.
 
@@ -30,11 +30,13 @@ Never run `drizzle-kit push`: RLS, grants and definer functions live in hand-wri
 npm run platform:create-admin -- --email you@example.com --name "Your Name"
 ```
 
-Prints a one-time password-set link (stdout only, valid 1 hour). Open it, set a password, then sign in at the platform login. If the link expired before a password was set:
+Prints a one-time password-set link (stdout only, valid 1 hour). The link host comes from `APP_URL`, so set it to the URL you will open. Open the link, set a password, then sign in at the platform login. The script refuses an email that already belongs to a user (exit code 1, "A user with this email already exists; nothing was changed"). If the link expired before a password was set:
 
 ```bash
 npm run platform:create-admin -- --email you@example.com --reissue
 ```
+
+`--reissue` only works for an active platform admin that has not set a password yet; otherwise it exits 1 with `Not eligible: needs an active platform admin that has not set a password yet.`
 
 ## Tests and checks
 
@@ -48,7 +50,7 @@ npm run platform:create-admin -- --email you@example.com --reissue
 | Lint / types | `npm run lint`, `npm run typecheck` |
 | Production build | `npm run build` |
 
-CI (`.github/workflows/ci.yml`) runs lint, typecheck, depcheck, unit, integration, migrations + rls-check.
+CI (`.github/workflows/ci.yml`) cancels superseded runs per ref and runs lint, typecheck, depcheck, unit, build, integration, migrations + rls-check; a separate `e2e` job (Postgres + Mailpit service containers, Playwright chromium) runs `npm run test:e2e`.
 
 ## Environment variables
 
@@ -66,7 +68,7 @@ Validated at startup by `src/lib/env.ts` (the server refuses to boot on an inval
 | `SMTP_URL` | yes | e.g. `smtp://localhost:1025` (Mailpit) |
 | `MAIL_FROM` | yes | Sender, e.g. `BizOS <no-reply@bizos.local>` |
 | `NODE_ENV` | yes | `development`, `test` or `production` |
-| `TRUSTED_PROXY_COUNT` | no (`1`) | Number of reverse proxies in front of the app; the real client IP is the Nth `X-Forwarded-For` entry from the right. `0` only when the app is not behind any proxy: the client IP then becomes `unknown` and per-IP throttles share one bucket |
+| `TRUSTED_PROXY_COUNT` | no (`1`) | Number of reverse proxies in front of the app; the real client IP is the Nth `X-Forwarded-For` entry from the right. `0` only when the app is not behind any proxy: the client IP then becomes `unknown` and per-IP throttling is skipped (per-account/per-email limits still apply) |
 
 `.env.example` also holds Docker/test-only values that the app does not read: `POSTGRES_HOST_PORT`, `POSTGRES_SUPERUSER_PASSWORD`, `BIZOS_MIGRATOR_PASSWORD`, `BIZOS_APP_PASSWORD`, `DATABASE_ADMIN_URL` (superuser URL used only by integration tests to create scratch roles/databases).
 
@@ -74,7 +76,7 @@ Validated at startup by `src/lib/env.ts` (the server refuses to boot on an inval
 
 Set `TRUSTED_PROXY_COUNT` to the number of reverse proxies in front of the app (default 1). Client IPs drive login/register throttling and audit rows, so a wrong value either lets clients spoof their IP (too low) or collapses everyone onto the proxy IP (too high).
 
-- `0` is only for an app that is not behind any proxy: the client IP is then `unknown` and all per-IP throttles share a single bucket.
+- `0` is only for an app that is not behind any proxy: the client IP is then `unknown`. Consequence: **no per-IP throttling** (login/register/reset IP limits are skipped rather than shared by everyone); only per-account and per-email limits remain. Behind a proxy keep the default (1) or the real proxy count.
 - Never expose the app directly to the internet while the count is 1 or more: clients could then send their own `X-Forwarded-For` and spoof their IP.
 - Each proxy must append the address it saw to `X-Forwarded-For`.
 
@@ -83,6 +85,9 @@ Set `TRUSTED_PROXY_COUNT` to the number of reverse proxies in front of the app (
 Platform staff sign in at `/platform/login` and manage tenants at `/platform/tenants`. Create the first admin with `npm run platform:create-admin` (above).
 
 ## Production notes
+
+- `npm run build && npm run start` with the example `.env` **fails by design**: with `NODE_ENV=production` the placeholder `DATA_ENCRYPTION_KEY` is rejected at boot (the process logs the problem and exits with code 1). Generate a real key first and put it in the environment: `openssl rand -base64 32` (or `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`), plus `SESSION_PEPPER` via `openssl rand -hex 32`.
+- The Docker services publish their ports on `127.0.0.1` only (Postgres 5433, Mailpit 1025/8025). After pulling this change, recreate the containers (`npm run db:up` after `docker compose ... down`, or `up -d --force-recreate`) to apply it.
 
 - Serve over HTTPS only: in production session cookies are named `__Host-bizos_session` / `__Host-bizos_platform` with `Secure`; browsers reject them over plain http.
 - `NODE_ENV=production` rejects the all-bytes-equal placeholder `DATA_ENCRYPTION_KEY` from `.env.example`, and the server fails at boot (not on first use). Generate real secrets; never reuse the example values.

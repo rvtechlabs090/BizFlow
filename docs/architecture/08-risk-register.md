@@ -59,6 +59,10 @@ Status: **Draft for review** · L = likelihood, I = impact (H/M/L). Owner is the
 | B6 | Key-person risk (solo maintainer) | M | M | Documentation as definition of done; simple stack |
 | B7 | Customer data lock-in disputes | L | M | Self-service export; documented retention |
 
+## C2. Phase 1 deferred hardening
+
+Tracked in `docs/modules/core.md` section 11: definer policies to a NOLOGIN role (required before any view or third SECURITY DEFINER function), `bizos_app` INSERT on `platform_admins`, unaudited platform admin creation, `USER_NOT_INVITABLE` account disclosure, staff session lengths, money as `number` (switch to decimal before payroll), unpruned `rate_limits`/`sessions`.
+
 ## D. Top five to address first
 
 1. S1/S2 tenant isolation proven by tests **before** any HR table exists.

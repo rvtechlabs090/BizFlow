@@ -32,7 +32,7 @@ RLS = tenant isolation policy with FORCE RLS. Global tables are protected in the
 | `modules` | Module catalog (`core`, `hrm`, ...) with `depends_on` | Global |
 | `plan_modules` | Modules included in a plan | Global |
 | `permissions` | Permission catalog (code, module, supports_scope, description) | Global |
-| `subscriptions` | Tenant's plan subscription (`trial/active/grace/expired/cancelled`) | Yes |
+| `subscriptions` | Tenant's plan subscription (`trial/active/grace/past_due/expired/cancelled`) | Yes |
 | `tenant_modules` | Modules enabled per tenant | Yes |
 | `tenant_profiles` | Business profile (currency, country, timezone, ...) | Yes |
 | `branches` | Branches, one optional head office | Yes |
@@ -125,12 +125,12 @@ Other modules and `src/app` import only from this barrel. Permission = what the 
 | `inviteUser` | `core.user.invite` (+ subset rule) |
 | `acceptInvitation` | Invitation token (no session) |
 | `listMembers` | `core.user.read` |
-| `setMemberRoles` | `core.user.manage` + `core.role.manage` |
-| `disableMember` | `core.user.manage` |
+| `setMemberRoles` | `core.user.manage`; additionally `core.role.manage` only to change your own roles or to add/remove the Owner role (touching a current Owner also requires being an Owner); added roles must be covered by your own permissions |
+| `disableMember` | `core.user.manage` (also expires the member's pending invitations, audited) |
 | `listRoles` | `core.role.manage` or `core.user.invite` or `core.user.manage` |
 | `createRole`, `updateRolePermissions` | `core.role.manage` |
 | `listAuditLogs` | `core.audit.read` (scope `own` limits to the caller's rows) |
-| `getDashboardSummary`, `getShellInfo`, `listMyWorkspaces`, `buildNavigation` | `core.dashboard.read` (recent audit only with `core.audit.read`) |
+| `getDashboardSummary`, `getShellInfo`, `listMyWorkspaces`, `buildNavigation` | `core.dashboard.read` (recent audit follows the scope of `core.audit.read`: `all` = tenant-wide last 10, `own` = only the caller's actions, other scopes or no permission = panel omitted) |
 
 **Platform support** (used by `src/modules/platform`, which authorizes platform staff): `getPlatformRole`, `getTenantStatus`, `createPlatformAdminUser`, `reissuePlatformAdminToken`, `changeTenantStatusAudited`, `listTenantMetadata`. Tenant status changes go **only** through `changeTenantStatusAudited` (locked, transition-guarded, audited, cache-invalidating); the older unlocked `updateTenantStatus` setter was removed.
 
@@ -142,14 +142,14 @@ Other modules and `src/app` import only from this barrel. Permission = what the 
 
 ## 7. Audit actions emitted
 
-Tenant (`audit_logs`): `tenant.provisioned`, `tenant.profile_updated`, `module.enabled`, `module.disabled`, `branch.created`, `branch.updated`, `invitation.sent`, `invitation.accepted`, `member.roles_changed`, `member.disabled`, `role.created`, `role.permissions_updated`.
+Tenant (`audit_logs`): `tenant.provisioned`, `tenant.profile_updated`, `module.enabled`, `module.disabled`, `branch.created`, `branch.updated`, `invitation.sent`, `invitation.accepted`, `invitation.revoked_on_offboarding` (count only), `member.roles_changed`, `member.disabled`, `role.created`, `role.permissions_updated`.
 Platform (`platform_audit_logs`): `tenant.suspended`, `tenant.reactivated` (payload `{reason, before, after}`).
 Redaction (`redactForAudit`) masks secret-looking keys (password, token, secret, ...), including inside Maps, with a depth cap. Logins and email flows are not audited in Phase 1.
 
 ## 8. Error codes
 
-`ForbiddenError`: `PERMISSION_DENIED`, `MODULE_DISABLED`, `NO_ACTIVE_TENANT`, `NO_MEMBERSHIP`, `TENANT_INACTIVE`, `SUBSCRIPTION_INACTIVE`, `OWNER_ROLE_RESTRICTED`, `SELF_ROLE_CHANGE`, `ROLE_IMMUTABLE`, `PLATFORM_FORBIDDEN`.
-`ConflictError`: `SLUG_TAKEN`, `ALREADY_MEMBER`, `USER_NOT_INVITABLE`, `PLAN_LIMIT`, `LAST_OWNER`, `ROLE_NAME_TAKEN`, `INVALID_TENANT_TRANSITION`.
+`ForbiddenError`: `PERMISSION_DENIED`, `MODULE_DISABLED`, `NO_ACTIVE_TENANT`, `NO_MEMBERSHIP`, `TENANT_INACTIVE`, `SUBSCRIPTION_INACTIVE`, `OWNER_ROLE_RESTRICTED`, `SELF_ROLE_CHANGE`, `GRANT_EXCEEDS_OWN_PERMISSIONS`, `ROLE_IMMUTABLE`, `USER_NOT_ACTIVE`, `PLATFORM_FORBIDDEN`.
+`ConflictError`: `SLUG_TAKEN`, `ALREADY_MEMBER`, `USER_NOT_INVITABLE`, `PLAN_LIMIT`, `LAST_OWNER`, `ROLE_NAME_TAKEN`, `BRANCH_NAME_TAKEN`, `MODULE_NOT_IN_PLAN`, `MODULE_DEPENDENCY_DISABLED`, `MODULE_REQUIRED_BY_OTHER`, `MODULE_CORE_REQUIRED`, `INVALID_TENANT_TRANSITION`.
 Others: `ValidationError` (field errors), `NotFoundError`, `UnauthenticatedError`, `RateLimitedError` (carries retry-after seconds).
 
 ## 9. Auth model
@@ -157,8 +157,8 @@ Others: `ValidationError` (field errors), `NotFoundError`, `UnauthenticatedError
 - **Sessions.** Opaque 256-bit token; only its SHA-256 is stored. Idle timeout 8 h (derived from `last_seen_at`, touched at most every 60 s), absolute 14 days. `kind` is `tenant` or `platform`; `resolveSession` takes the expected kind. Revocable per session or for all of a user's sessions (done on password reset and takeover-style flows). A session resolves only for an active user.
 - **Cookies.** HttpOnly, SameSite=Lax, Path=/, max-age 14 days. In production: `__Host-bizos_session` / `__Host-bizos_platform` with Secure (the `__Host-` prefix needs HTTPS). Otherwise `bizos_session` / `bizos_platform`.
 - **Passwords.** Argon2id (m=19456, t=2, p=1), min length 10, max 1024, hand-curated common-password list plus rule checks (repeats, sequences, contains `password`/`bizos`/email local part). No pepper in hashes; `SESSION_PEPPER` is validated but currently reserved for other HMAC uses (tokens are 256-bit random and hashed with plain SHA-256).
-- **Tokens.** Email verification 24 h; password reset 1 h; invitation 7 days, format `<tenantId>.<secret>` (the tenant id only picks the RLS partition; the secret is the credential). All single-use and stored hashed.
-- **Throttling** (fixed window in `rate_limits`): login 30 per IP and 20 per account per 15 min; register 10 per IP and 5 per email per hour; reset request 10 per IP and 5 per email per hour. Account lock after 10 consecutive failures for 15 minutes (the lock, not the throttle, answers the 11th attempt). Unknown users get a dummy hash verification to equalize timing; reset requests do not reveal whether an email exists.
+- **Tokens.** Email verification 24 h; password reset 1 h; invitation 7 days, format `<tenantId>.<secret>` (the tenant id only picks the RLS partition; the secret is the credential). All single-use and stored hashed. An invitation does not outlive its sender: on accept the inviter must still hold an active membership (user active) and their CURRENT permissions must still cover the invited roles' grants (Owner covers everything), otherwise the identical generic failure is returned before the token is consumed; disabling a member expires their pending invitations.
+- **Throttling** (fixed window in `rate_limits`): login 30 per IP and 20 per account per 15 min; register 10 per IP and 5 per email per hour; reset request 10 per IP and 5 per email per hour; business creation 5 per user per 24 h (`createbiz:user:<id>`). When the client IP is `unknown` (`TRUSTED_PROXY_COUNT=0`, no usable `X-Forwarded-For`) the IP-keyed limits are skipped (one shared bucket would throttle the whole site) and only per-account/per-email limits apply. Account lock after 10 consecutive failures for 15 minutes (the lock, not the throttle, answers the 11th attempt). Unknown users get a dummy hash verification to equalize timing; reset requests do not reveal whether an email exists.
 - **Mail** is sent detached (not awaited on the request path).
 - **Platform admins** are created with `npm run platform:create-admin`; they have no password until they open the one-time link (reset token, 1 h; `--reissue` mints a new one while no password is set).
 - **Field encryption.** `DATA_ENCRYPTION_KEY` (AES-256-GCM, `v1:<keyId>:...`); rotation via `DATA_ENCRYPTION_KEY_ID` + `DATA_ENCRYPTION_KEYS_OLD`.
@@ -180,3 +180,14 @@ Others: `ValidationError` (field errors), `NotFoundError`, `UnauthenticatedError
 - **Common-password check** is a curated list, not a breach corpus.
 - **No audit of logins** and no MFA yet (column reserved; Phase 7).
 - Pending maintenance: DB unique index on `lower(branches.name)`, ISO validation of currency/country, move definer policies to a dedicated NOLOGIN role before adding a third definer function.
+- **Amended migration 0004.** Databases migrated before commit `ec9a406` lack the `platform_admins` REVOKE and the 100-id cap: reset the dev DB (drop it and re-run `npm run db:migrate`).
+- **Deferred hardening (Phase 2+):**
+  - Definer policies move to a dedicated NOLOGIN role; REQUIRED before adding any view or a third SECURITY DEFINER function.
+  - Remove `bizos_app` INSERT on `platform_admins`; add the `afterUpdate` hook.
+  - Platform admin creation is not audited (M4).
+  - `USER_NOT_INVITABLE` reveals that an email belongs to a disabled account (M6).
+  - Prefetch request headers are not handled specially (M10).
+  - Staff (platform) session lengths equal tenant sessions (M11).
+  - Duplicated small helpers across services (M13).
+  - Money values are `number`: switch to string/decimal before payroll (M14).
+  - `rate_limits` and `sessions` rows are never pruned (M15).
