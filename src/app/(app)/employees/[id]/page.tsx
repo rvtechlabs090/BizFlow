@@ -7,12 +7,13 @@ import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import { NotFoundError } from "@/lib/errors";
 import { assertModule, assertPermission } from "@/modules/core";
-import { getEmployee, listEmploymentHistory, type EmployeeDetail } from "@/modules/hrm";
+import { getEmployee, listEmploymentHistory, listLifecycleCases, type EmployeeDetail, type LifecycleCase } from "@/modules/hrm";
 import { orForbidden } from "../../../_lib/forbidden";
 import { getCtxOrRedirect } from "../../../_lib/getCtxOrRedirect";
 import { EmergencyContacts } from "../_components/EmergencyContacts";
 import { HistoryList } from "../_components/HistoryList";
 import { formatIsoDate, humanize, isUuid, maskAccount } from "../_components/helpers";
+import { Lifecycle } from "./_components/Lifecycle";
 
 export const metadata: Metadata = { title: "Employee" };
 
@@ -84,6 +85,8 @@ export default async function EmployeePage({ params }: { params: Promise<{ id: s
       const e = await getEmployee(ctx, id);
       const history = await listEmploymentHistory(ctx, id);
       const exited = EXITED.includes(e.status);
+      const canReadLifecycle = ctx.permissions.has("hrm.lifecycle.read");
+      const cases: LifecycleCase[] = canReadLifecycle ? await listLifecycleCases(ctx, id) : [];
       const canUpdate = ctx.permissions.has("hrm.employee.update");
       const initials = `${e.firstName.charAt(0)}${e.lastName.charAt(0)}`.toUpperCase();
       return (
@@ -141,7 +144,21 @@ export default async function EmployeePage({ params }: { params: Promise<{ id: s
             <EmergencyContacts employeeId={e.id} contacts={e.emergencyContacts} canEdit={canUpdate && !exited} />
           </Section>
 
-          {/* Later tasks append sections here as components: Photo and documents, Lifecycle, Login access. */}
+          {canReadLifecycle && (
+            <Section id="lifecycle" title="Lifecycle">
+              <Lifecycle
+                employeeId={e.id}
+                status={e.status}
+                employmentType={e.employmentType}
+                joinedOn={e.joinedOn}
+                linkedMembership={e.linkedMembershipId !== null}
+                cases={cases.map((c) => ({ ...c, completedAt: c.completedAt ? c.completedAt.toISOString() : null, createdAt: c.createdAt.toISOString() }))}
+                canManage={ctx.permissions.has("hrm.lifecycle.manage")}
+              />
+            </Section>
+          )}
+
+          {/* Later tasks append sections here as components: Photo and documents, Login access. */}
         </article>
       );
     });

@@ -39,3 +39,15 @@ export { hrmContextEnricher } from "./service/contextEnricher";
 export { previewEmployeeImport, commitEmployeeImport, getEmployeeImportTemplate, type ImportPreview } from "./service/import";
 export { IMPORT_MAX_BYTES, IMPORT_MAX_ROWS } from "./validation/importSchema";
 // --- end CSV import ---
+// --- Lifecycle (Phase 2A Task 9) ---
+export {
+  startLifecycleCase,
+  toggleChecklistItem,
+  completeLifecycleCase,
+  cancelLifecycleCase,
+  confirmProbation,
+  listLifecycleCases,
+  type LifecycleCase,
+} from "./service/lifecycle";
+export { CHECKLIST_TEMPLATES, type ChecklistItem, type CaseType } from "./validation/lifecycleSchemas";
+// --- end Lifecycle ---
