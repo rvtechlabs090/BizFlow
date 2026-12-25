@@ -54,6 +54,11 @@ export default async function EmployeesPage({
         Add employee
       </Link>
     ) : undefined;
+    const importButton = ctx.permissions.has("hrm.employee.import") ? (
+      <Link href="/employees/import" className={buttonVariants({ variant: "outline" })}>
+        Import CSV
+      </Link>
+    ) : undefined;
 
     return (
       <section className="grid gap-4" aria-labelledby="employees-heading">
@@ -62,7 +67,7 @@ export default async function EmployeesPage({
             Employees
           </h1>
           <div className="flex flex-wrap items-center gap-2">
-            {/* actions slot: the CSV "Import" button (hrm.employee.import) is added here at merge time. */}
+            {importButton}
             {addButton}
           </div>
         </div>

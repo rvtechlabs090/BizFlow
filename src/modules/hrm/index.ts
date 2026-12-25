@@ -35,3 +35,7 @@ export { nextEmployeeNumber } from "./repo/employeeRepo";
 // --- Context enricher (Phase 2A Task 6) ---
 export { hrmContextEnricher } from "./service/contextEnricher";
 // --- end Context enricher ---
+// --- CSV import (Phase 2A Task 11) ---
+export { previewEmployeeImport, commitEmployeeImport, getEmployeeImportTemplate, type ImportPreview } from "./service/import";
+export { IMPORT_MAX_BYTES, IMPORT_MAX_ROWS } from "./validation/importSchema";
+// --- end CSV import ---
