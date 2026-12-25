@@ -3,14 +3,14 @@ import type { Tx } from "@/modules/core";
 
 /**
  * Departments an employee's `department` scope covers: their own department, the departments they
- * head, and every descendant of those (recursive CTE; UNION de-duplicates and ends on cycles).
- * Tenant-scoped by RLS: call inside the tenant transaction.
+ * head, and every descendant of those (recursive CTE; UNION de-duplicates and ends on cycles), plus
+ * the employee's branch. One round-trip. Tenant-scoped by RLS: call inside the tenant transaction.
  */
 export async function departmentScopeForEmployee(
   tx: Tx,
   employeeId: string,
 ): Promise<{ departmentIds: string[]; branchId: string | null }> {
-  const rows = await tx.execute<{ id: string }>(sql`
+  const r = await tx.execute<{ id: string | null; branch_id: string | null }>(sql`
     with recursive seed as (
       select department_id as id from employees where id = ${employeeId} and department_id is not null
       union
@@ -20,12 +20,10 @@ export async function departmentScopeForEmployee(
       union
       select d.id from departments d join tree on d.parent_id = tree.id
     )
-    select id from tree`);
-  const emp = await tx.execute<{ branch_id: string | null }>(
-    sql`select branch_id from employees where id = ${employeeId}`,
-  );
-  return {
-    departmentIds: rows.rows.map((r) => r.id),
-    branchId: emp.rows[0]?.branch_id ?? null,
-  };
+    select tree.id as id, (select branch_id from employees where id = ${employeeId}) as branch_id from tree
+    union all
+    select null, (select branch_id from employees where id = ${employeeId})
+    where not exists (select 1 from tree)`);
+  const ids = r.rows.map((x) => x.id).filter((x): x is string => !!x);
+  return { departmentIds: ids, branchId: r.rows[0]?.branch_id ?? null };
 }

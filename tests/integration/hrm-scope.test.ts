@@ -7,7 +7,7 @@ import { defaultContextCache } from "@/modules/core/tenancy/contextCache";
 import { seedCatalogs } from "@/modules/core/tenancy/seed";
 import { departments, employees } from "@/modules/hrm/db/schema";
 import { getEmployee, listEmployees, updateEmployee } from "@/modules/hrm/service/employees";
-import { updateDepartment } from "@/modules/hrm/service/departments";
+import { deleteDepartment, updateDepartment } from "@/modules/hrm/service/departments";
 import { ctxFor } from "./helpers/ctx";
 import { mkDepartment, mkEmployee } from "./helpers/hrmFixtures";
 import { addMember, mkUser, provision, roleIdByKey } from "./helpers/membersFixture";
@@ -160,5 +160,54 @@ describe("hrm department/branch scope via the context enricher", () => {
     expect(await roleIdByKey(t, tenantId, "department_manager")).toBeTruthy();
     const c = await ctx(userId, tenantId);
     expect(await names(c)).toEqual(["InNorth", "InOps", "InSales", "Mgr"]);
+  });
+
+  it("clearing a department's head refreshes the manager's scope on the next request", async () => {
+    const { tenantId, sales, mgr } = await org();
+    const userId = await member(tenantId, "department", mgr);
+    expect((await ctx(userId, tenantId)).departmentIds).toContain(sales);
+    await updateDepartment(await ownerCtx(tenantId), sales, { headEmployeeId: null }, t.appDb);
+    const c = await ctx(userId, tenantId);
+    expect(c.departmentIds).not.toContain(sales);
+    expect(await names(c)).toEqual(["InOps", "Mgr"]);
+  });
+
+  it("re-parenting a department refreshes the head's scope on the next request", async () => {
+    const { tenantId, sales, hr, mgr } = await org();
+    const userId = await member(tenantId, "department", mgr);
+    expect(await names(await ctx(userId, tenantId))).not.toContain("InHr");
+    const owner = await ownerCtx(tenantId);
+    await updateDepartment(owner, hr, { parentId: sales }, t.appDb);
+    expect(await names(await ctx(userId, tenantId))).toContain("InHr");
+    await updateDepartment(owner, hr, { parentId: null }, t.appDb); // clearing the parent also refreshes
+    expect(await names(await ctx(userId, tenantId))).not.toContain("InHr");
+  });
+
+  it("deleting a department refreshes the head's scope on the next request", async () => {
+    const { tenantId, sales, mgr } = await org();
+    const empty = await mkDepartment(t, tenantId, { name: "Empty", parentId: sales });
+    const userId = await member(tenantId, "department", mgr);
+    expect((await ctx(userId, tenantId)).departmentIds).toContain(empty);
+    await deleteDepartment(await ownerCtx(tenantId), empty, t.appDb);
+    expect((await ctx(userId, tenantId)).departmentIds).not.toContain(empty);
+  });
+
+  it("changing an employee's branch refreshes branchIds on the next request", async () => {
+    const tenantId = await newTenant();
+    const [b1, b2] = [newId(), newId()];
+    await asTenant(t.migratorDb, tenantId, (tx) =>
+      tx.insert(branches).values([
+        { id: b1, tenantId, name: "Colombo" },
+        { id: b2, tenantId, name: "Kandy" },
+      ]),
+    );
+    const me = await emp(tenantId, { fullName: "Me", branchId: b1 });
+    await emp(tenantId, { fullName: "Far", branchId: b2 });
+    const userId = await member(tenantId, "branch", me);
+    expect(await names(await ctx(userId, tenantId))).toEqual(["Me"]);
+    await updateEmployee(await ownerCtx(tenantId), me, { branchId: b2 }, {}, t.appDb);
+    const c = await ctx(userId, tenantId);
+    expect(c.branchIds).toEqual([b2]);
+    expect(await names(c)).toEqual(["Far", "Me"]);
   });
 });
