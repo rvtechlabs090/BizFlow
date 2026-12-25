@@ -15,8 +15,8 @@ export const approvalSteps = pgTable(
     entityType: text("entity_type", { enum: approvalEntityTypes }).notNull(),
     entityId: uuid("entity_id").notNull(),
     stepNo: smallint("step_no").notNull().default(1),
-    /** FK to users in the custom migration. */
-    actorUserId: uuid("actor_user_id").notNull(),
+    /** FK to users in the custom migration. Null for system actions (event handlers). */
+    actorUserId: uuid("actor_user_id"),
     actorEmployeeId: uuid("actor_employee_id"),
     decision: text("decision", { enum: approvalDecisions }).notNull(),
     note: text("note"),

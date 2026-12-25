@@ -85,6 +85,13 @@
       "when": 1798175893374,
       "tag": "0011_hrm_leave_rls_fks",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1798178676119,
+      "tag": "0012_hrm_approval_actor_nullable",
+      "breakpoints": true
     }
   ]
 }

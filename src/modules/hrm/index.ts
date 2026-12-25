@@ -127,3 +127,8 @@ export {
   type LeaveBalance,
 } from "./service/leaveBalances";
 // --- end Leave requests ---
+
+// --- Leave year and events (Phase 2B Task 6) ---
+export { previewLeaveYear, openLeaveYear, type LeaveYearPreview, type LeaveYearResult } from "./service/leaveBalances";
+export { registerHrmEventHandlers } from "./service/leaveHandlers";
+// --- end Leave year and events ---

@@ -3,10 +3,10 @@ import type { RequestContext } from "../tenancy/context";
 import { redactForAudit } from "./redact";
 import { insertAuditLog, insertPlatformAuditLog } from "./repo/auditRepo";
 
-export type AuditContext = Pick<
-  RequestContext,
-  "tenantId" | "userId" | "ip" | "requestId" | "actingAsSupport"
->;
+/** `userId` is null for system actions (outbox event handlers). */
+export type AuditContext = Pick<RequestContext, "tenantId" | "ip" | "requestId" | "actingAsSupport"> & {
+  userId: string | null;
+};
 
 export type AuditEvent = {
   action: string;

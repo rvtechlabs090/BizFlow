@@ -1,6 +1,7 @@
 import { and, asc, count, desc, eq, gte, inArray, lte, ne, sql, type SQL } from "drizzle-orm";
 import { scopeFilterFor, type RequestContext, type Tx } from "@/modules/core";
 import { employees, leaveRequests, leaveTypes } from "../db/schema";
+import { ACTIVE_STATUSES } from "./employeeRepo";
 
 type DbRequest = typeof leaveRequests.$inferSelect;
 export type LeaveStatus = DbRequest["status"];
@@ -262,4 +263,33 @@ export async function listRequestRows(
 export async function employeeInScope(tx: Tx, employeeId: string, scope: SQL | undefined): Promise<boolean> {
   const [r] = await tx.select({ id: employees.id }).from(employees).where(and(eq(employees.id, employeeId), scope)).limit(1);
   return !!r;
+}
+
+/**
+ * Requests an exit cancels: every pending one, and approved ones starting after `leftOn`, locked
+ * `FOR UPDATE` in id order. Callers hold `leave:<employeeId>` first. Approved leave on or before the
+ * last day is left alone.
+ */
+export async function lockRequestsCancelledByExit(tx: Tx, employeeId: string, leftOn: string): Promise<LeaveRequestRow[]> {
+  const rows = await tx
+    .select()
+    .from(leaveRequests)
+    .where(
+      and(
+        eq(leaveRequests.employeeId, employeeId),
+        sql`(${leaveRequests.status} = 'pending' or (${leaveRequests.status} = 'approved' and ${leaveRequests.fromDate} > ${leftOn}))`,
+      ),
+    )
+    .orderBy(asc(leaveRequests.id))
+    .for("update");
+  return rows.map(toRow);
+}
+
+/** Active and on-notice employees (the ones leave years are opened for), in id order. */
+export async function listLeaveEmployees(tx: Tx): Promise<{ id: string; employmentType: string; joinedOn: string }[]> {
+  return tx
+    .select({ id: employees.id, employmentType: employees.employmentType, joinedOn: employees.joinedOn })
+    .from(employees)
+    .where(inArray(employees.status, [...ACTIVE_STATUSES]))
+    .orderBy(asc(employees.id));
 }
