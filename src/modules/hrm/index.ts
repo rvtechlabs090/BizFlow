@@ -72,3 +72,22 @@ export {
   type EmployeeLoginState,
 } from "./service/loginLink";
 // --- end Login access ---
+// --- Leave types (Phase 2B Task 3) ---
+export {
+  listLeaveTypes,
+  createLeaveType,
+  updateLeaveType,
+  deactivateLeaveType,
+  activateLeaveType,
+  listPolicies,
+  upsertPolicy,
+  deletePolicy,
+  getHrmSettings,
+  updateHrmSettings,
+  seedLeaveTemplate,
+  resolveEntitlement,
+  LEAVE_TEMPLATE,
+  type LeaveType,
+  type LeavePolicy,
+} from "./service/leaveTypes";
+// --- end Leave types ---
