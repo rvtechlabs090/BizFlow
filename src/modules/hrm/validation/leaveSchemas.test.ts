@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { leaveTypeCreateSchema, leaveTypePatchSchema, policyInputSchema, settingsSchema } from "./leaveSchemas";
+import {
+  balanceAdjustSchema,
+  leaveApplySchema,
+  leaveTypeCreateSchema,
+  leaveTypePatchSchema,
+  policyInputSchema,
+  settingsSchema,
+} from "./leaveSchemas";
 
 describe("leave schemas", () => {
   it("uppercases the code and applies defaults", () => {
@@ -33,5 +40,28 @@ describe("leave schemas", () => {
     expect(settingsSchema.safeParse({ weeklyOffDays: [1, 2, 3, 4, 5, 6, 7] }).success).toBe(false);
     expect(settingsSchema.safeParse({ weeklyOffDays: [1, 2, 3, 4, 5, 6, 6, 6] }).success).toBe(true);
     expect(settingsSchema.safeParse({ weeklyOffDays: [] }).success).toBe(true);
+  });
+});
+
+// --- Leave requests (Phase 2B Task 5) ---
+describe("leave request schemas", () => {
+  it("apply: order of dates, half day on one day only, reason length, strict keys", () => {
+    const base = { leaveTypeId: "x", fromDate: "2027-01-04", toDate: "2027-01-05" };
+    expect(leaveApplySchema.safeParse(base).success).toBe(true);
+    expect(leaveApplySchema.safeParse({ ...base, toDate: "2027-01-03" }).success).toBe(false);
+    expect(leaveApplySchema.safeParse({ ...base, halfDayPart: "first" }).success).toBe(false);
+    expect(leaveApplySchema.safeParse({ ...base, toDate: base.fromDate, halfDayPart: "second" }).success).toBe(true);
+    expect(leaveApplySchema.safeParse({ ...base, toDate: base.fromDate, halfDayPart: "middle" }).success).toBe(false);
+    expect(leaveApplySchema.safeParse({ ...base, reason: "x".repeat(501) }).success).toBe(false);
+    expect(leaveApplySchema.parse({ ...base, reason: "   " }).reason).toBeUndefined();
+    expect(leaveApplySchema.safeParse({ ...base, fromDate: "4/1/2027" }).success).toBe(false);
+    expect(leaveApplySchema.safeParse({ ...base, status: "approved" }).success).toBe(false);
+  });
+  it("adjustment: non-zero half-day steps and a required note", () => {
+    expect(balanceAdjustSchema.safeParse({ year: 2027, delta: -1.5, note: "Fix" }).success).toBe(true);
+    expect(balanceAdjustSchema.safeParse({ year: 2027, delta: 0, note: "Fix" }).success).toBe(false);
+    expect(balanceAdjustSchema.safeParse({ year: 2027, delta: 0.25, note: "Fix" }).success).toBe(false);
+    expect(balanceAdjustSchema.safeParse({ year: 2027, delta: 1, note: " " }).success).toBe(false);
+    expect(balanceAdjustSchema.safeParse({ year: 1999, delta: 1, note: "Fix" }).success).toBe(false);
   });
 });

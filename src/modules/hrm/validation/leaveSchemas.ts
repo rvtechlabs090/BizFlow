@@ -77,3 +77,63 @@ export const settingsSchema = z.strictObject({
 export type LeaveTypeCreateInput = z.infer<typeof leaveTypeCreateSchema>;
 export type LeaveTypePatch = z.infer<typeof leaveTypePatchSchema>;
 export type PolicyInput = z.infer<typeof policyInputSchema>;
+
+// --- Leave requests (Phase 2B Task 5) ---
+const halfDayPartValues = ["first", "second"] as const;
+const leaveStatusValues = ["pending", "approved", "rejected", "cancelled"] as const;
+const isoDateString = (label: string) => z.string(`Enter ${label}`).regex(/^\d{4}-\d{2}-\d{2}$/, `Enter ${label} (YYYY-MM-DD)`);
+const optionalText = (label: string) =>
+  z
+    .string()
+    .trim()
+    .max(500, `${label} must be at most 500 characters`)
+    .optional()
+    .transform((s) => (s ? s : undefined));
+
+/** Ids are checked as UUIDs by the service first (malformed ids are "not found"). */
+export const leaveApplySchema = z
+  .strictObject({
+    employeeId: z.string().optional(),
+    leaveTypeId: z.string("Choose a leave type"),
+    fromDate: isoDateString("the start date"),
+    toDate: isoDateString("the end date"),
+    halfDayPart: z.enum(halfDayPartValues, "Choose first or second half").optional(),
+    reason: optionalText("Reason"),
+  })
+  .refine((v) => v.toDate >= v.fromDate, { path: ["toDate"], message: "The end date cannot be before the start date" })
+  .refine((v) => !v.halfDayPart || v.fromDate === v.toDate, { path: ["halfDayPart"], message: "A half day must be a single day" });
+
+export const leaveDecisionSchema = z.strictObject({
+  decision: z.enum(["approve", "reject"], "Choose approve or reject"),
+  note: optionalText("Note"),
+});
+
+export const leaveCancelSchema = z.strictObject({ note: optionalText("Note") });
+
+export const leaveListSchema = z.strictObject({
+  status: z.enum(leaveStatusValues, "Unknown status").optional(),
+  employeeId: z.uuid("Unknown employee").optional(),
+  departmentId: z.uuid("Unknown department").optional(),
+  from: isoDateString("a start date").optional(),
+  to: isoDateString("an end date").optional(),
+  mine: z.boolean().optional(),
+  page: z.number().int().min(1).max(10_000).optional(),
+  pageSize: z.number().int().min(1).max(100).optional(),
+});
+
+export const balanceYearSchema = z.number("Enter a year").int("Enter a year").min(2000, "Year must be 2000-2100").max(2100, "Year must be 2000-2100");
+
+export const balanceAdjustSchema = z.strictObject({
+  year: balanceYearSchema,
+  delta: z
+    .number("Enter a number of days")
+    .min(-365, "Adjustment must be between -365 and 365")
+    .max(365, "Adjustment must be between -365 and 365")
+    .refine((n) => n !== 0, "Adjustment cannot be zero")
+    .refine((n) => Number.isInteger(n * 2), "Adjustment must be in steps of 0.5"),
+  note: z.string("A note is required").trim().min(1, "A note is required").max(500, "Note must be at most 500 characters"),
+});
+
+export type LeaveApplyInput = z.infer<typeof leaveApplySchema>;
+export type LeaveListFilter = z.infer<typeof leaveListSchema>;
+// --- end Leave requests ---

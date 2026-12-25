@@ -105,3 +105,25 @@ export {
   type LeavePolicy,
 } from "./service/leaveTypes";
 // --- end Leave types ---
+// --- Leave requests (Phase 2B Task 5) ---
+export {
+  applyLeave,
+  decideLeave,
+  cancelLeave,
+  listLeaveRequests,
+  listPendingApprovals,
+  getLeaveRequest,
+  LEAVE_HORIZON_DAYS,
+  PENDING_APPROVALS_CAP,
+  type LeaveRequest,
+  type LeaveRequestDetail,
+} from "./service/leave";
+export {
+  getMyBalances,
+  getEmployeeBalances,
+  adjustBalance,
+  ensureBalance,
+  proratedEntitlement,
+  type LeaveBalance,
+} from "./service/leaveBalances";
+// --- end Leave requests ---
