@@ -23,6 +23,10 @@ describe("friendlyMessage", () => {
     "MODULE_DEPENDENCY_DISABLED",
     "MODULE_REQUIRED_BY_OTHER",
     "PERMISSION_DENIED",
+    "EMPLOYEE_NO_TAKEN",
+    "NIC_TAKEN",
+    "EMPLOYEE_EXITED",
+    "MANAGER_CYCLE",
     "CREATE_BUSINESS_RATE_LIMITED",
   ])("maps %s to a sentence", (code) => {
     const m = friendlyMessage(code);
