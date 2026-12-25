@@ -1,6 +1,6 @@
 # Module: core
 
-Status: **Implemented (Phase 1)** · Code: `src/modules/core` (+ `src/modules/platform` for platform-staff operations).
+Status: **Implemented (Phase 1; Phase 2A additions in sections 3, 4 and 12)** · Code: `src/modules/core` (+ `src/modules/platform` for platform-staff operations).
 Everything below was derived from the code; when code and this page disagree, the code wins and this page is a bug.
 
 ## 1. Tenancy model
@@ -36,11 +36,12 @@ RLS = tenant isolation policy with FORCE RLS. Global tables are protected in the
 | `tenant_modules` | Modules enabled per tenant | Yes |
 | `tenant_profiles` | Business profile (currency, country, timezone, ...) | Yes |
 | `branches` | Branches, one optional head office | Yes |
-| `memberships` | User-in-tenant (`active/invited/disabled`), optional employee link | Yes |
+| `memberships` | User-in-tenant (`active/invited/disabled`), optional `employee_id` link (partial unique index: one login per employee) | Yes |
 | `roles` | Tenant roles (`key`, `is_system`) | Yes |
 | `role_permissions` | Role to permission code with `scope` (`all/own/...`) | Yes |
 | `membership_roles` | Membership to role | Yes |
-| `invitations` | Pending invitations (`token_hash`, `role_ids`, expiry) | Yes |
+| `invitations` | Pending invitations (`token_hash`, `role_ids`, expiry, optional `employee_id` set when invited from an employee record) | Yes |
+| `files` | Uploaded file metadata (storage key, original name, mime, size, sha256, uploader); the bytes live in `FileStorage` | Yes |
 | `audit_logs` | Tenant audit trail, insert-only, `tenant_id` NOT NULL | Yes |
 | `outbox_events` | Transactional outbox | Yes |
 | `users` | Accounts (citext email, argon2id hash, lockout counters, reserved `mfa_secret`) | Global |
@@ -71,9 +72,24 @@ Codes are `<module>.<resource>.<action>`. Scope-capable permissions can be grant
 
 (There is no `core.role.read` yet; `listRoles` accepts `core.role.manage`, `core.user.invite` or `core.user.manage`.)
 
+**HRM codes (Phase 2A).** Defined as data in `authz/catalog.ts` (`hrmPermissions`, `moduleCode: "hrm"`; core never imports the hrm module) and part of `allPermissions`:
+
+| Code | supportsScope |
+|---|---|
+| `hrm.department.read`, `hrm.department.manage` | no |
+| `hrm.designation.read`, `hrm.designation.manage` | no |
+| `hrm.employee.read` | yes |
+| `hrm.employee.create` | no |
+| `hrm.employee.update` | yes |
+| `hrm.employee.sensitive.read`, `hrm.employee.import` | no |
+| `hrm.document.read`, `hrm.document.manage` | yes |
+| `hrm.lifecycle.read`, `hrm.lifecycle.manage` | yes |
+
+Meanings and the per-role mapping are in `docs/modules/hrm.md` sections 3 and 4.
+
 ## 4. Role templates
 
-Copied per tenant at provisioning. `owner` is computed from the catalog, so new permissions reach **new** tenants automatically (existing tenants need a backfill migration).
+Copied per tenant at provisioning. `owner` is computed from the catalog, so new permissions reach **new** tenants automatically. **Existing tenants** are backfilled with `npm run db:backfill-roles` (`--dry-run` to preview): it adds the `hrm.*` codes the templates give to the template roles, only where the role lacks the code at any scope, never touches custom roles (`custom_*`), is idempotent, runs as the migrator role and refuses `NODE_ENV=production` without `--yes`.
 
 | Permission | owner | business_admin | hr_manager, hr_officer, payroll_manager, payroll_officer, sales_manager, sales_rep, department_manager, employee, external_accountant |
 |---|---|---|---|
@@ -87,6 +103,8 @@ Copied per tenant at provisioning. `owner` is computed from the catalog, so new 
 | `core.branch.manage` | all | all | - |
 | `core.audit.read` | all | all | - |
 | `core.dashboard.read` | all | all | all |
+
+Phase 2A adds HRM grants to the templates: `owner`, `business_admin` and `hr_manager` hold every `hrm.*` code at `all`; `hr_officer`, `department_manager` (`hrm.employee.read` at `department`), `employee` (`hrm.employee.read` and `hrm.document.read` at `own`), `payroll_manager` and `payroll_officer` hold the subsets listed in `docs/modules/hrm.md` section 3. The table above shows the `core.*` codes only.
 
 This table is pinned by the golden test `tests/integration/permission-matrix.test.ts`: when the permission catalog or the role templates change, update that test (and this table) deliberately.
 
@@ -150,6 +168,7 @@ Redaction (`redactForAudit`) masks secret-looking keys (password, token, secret,
 
 `ForbiddenError`: `PERMISSION_DENIED`, `MODULE_DISABLED`, `NO_ACTIVE_TENANT`, `NO_MEMBERSHIP`, `TENANT_INACTIVE`, `SUBSCRIPTION_INACTIVE`, `OWNER_ROLE_RESTRICTED`, `SELF_ROLE_CHANGE`, `GRANT_EXCEEDS_OWN_PERMISSIONS`, `ROLE_IMMUTABLE`, `USER_NOT_ACTIVE`, `PLATFORM_FORBIDDEN`.
 `ConflictError`: `SLUG_TAKEN`, `ALREADY_MEMBER`, `USER_NOT_INVITABLE`, `PLAN_LIMIT`, `LAST_OWNER`, `ROLE_NAME_TAKEN`, `BRANCH_NAME_TAKEN`, `MODULE_NOT_IN_PLAN`, `MODULE_DEPENDENCY_DISABLED`, `MODULE_REQUIRED_BY_OTHER`, `MODULE_CORE_REQUIRED`, `INVALID_TENANT_TRANSITION`.
+Phase 2A core codes: `ConflictError` `EMPLOYEE_ALREADY_LINKED`, `SELF_LINK_CHANGE`. HRM codes are listed in `docs/modules/hrm.md` section 10.
 Others: `ValidationError` (field errors), `NotFoundError`, `UnauthenticatedError`, `RateLimitedError` (carries retry-after seconds).
 
 ## 9. Auth model
@@ -180,6 +199,8 @@ Others: `ValidationError` (field errors), `NotFoundError`, `UnauthenticatedError
 - **Common-password check** is a curated list, not a breach corpus.
 - **No audit of logins** and no MFA yet (column reserved; Phase 7).
 - Pending maintenance: DB unique index on `lower(branches.name)`, ISO validation of currency/country, move definer policies to a dedicated NOLOGIN role before adding a third definer function.
+- **Local-disk files (Phase 2A).** `FILE_STORAGE_DIR` must be an absolute, persistent, backed-up path in production; the database backup does not contain the bytes. There is no antivirus. See risk register S22/S23.
+- **Enricher results are cached** with the permission bundle (60 s, per process), like all other grants.
 - **Amended migration 0004.** Databases migrated before commit `ec9a406` lack the `platform_admins` REVOKE and the 100-id cap: reset the dev DB (drop it and re-run `npm run db:migrate`).
 - **Deferred hardening (Phase 2+):**
   - Definer policies move to a dedicated NOLOGIN role; REQUIRED before adding any view or a third SECURITY DEFINER function.
@@ -191,3 +212,26 @@ Others: `ValidationError` (field errors), `NotFoundError`, `UnauthenticatedError
   - Duplicated small helpers across services (M13).
   - Money values are `number`: switch to string/decimal before payroll (M14).
   - `rate_limits` and `sessions` rows are never pruned (M15).
+
+## 12. Phase 2A additions (HR-agnostic primitives)
+
+Three small pieces that `hrm` builds on. `core` stays free of HR knowledge.
+
+### Files and `FileStorage`
+
+- Table `files` (section 2). Interface `FileStorage` (`put/get/delete` by key) with `getFileStorage()` and `createLocalDiskStorage(dir)`; the local-disk implementation writes under `FILE_STORAGE_DIR` (default `./storage`, git-ignored), keys `<tenantId>/<yyyy>/<uuid>`, never the original name, and refuses keys that escape the root.
+- `validateUpload({ data, kind, maxBytes? })` checks **magic bytes only** (PDF, PNG, JPEG, WebP; the declared MIME and extension are ignored). Zero-byte and oversize files are `ValidationError` on `file`. Documents: `FILE_MAX_BYTES` (default 5 242 880, max 26 214 400); photos: 2 097 152.
+- The file service writes the bytes, then in one tenant transaction inserts the `files` row and runs the caller's callback; on any error the bytes are deleted again. Original names are reduced to a safe basename for display. Another tenant's file id resolves to `NotFoundError`.
+- Serving is the caller's job and must go through a permission-checked route handler with `Content-Disposition: attachment` (photos inline), `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`.
+
+### Context enrichers
+
+- `registerContextEnricher({ name, load(tx, { membershipId, employeeId? }) })` lets another module add `departmentIds` / `branchIds` to the `RequestContext`. Enrichers run inside the **same tenant transaction** that loads the permission bundle (they must use only `tx`) and their result is cached with the bundle (section 10). Registering the same `name` again replaces it; `clearContextEnrichers()` is for tests.
+- `hrm` registers `hrmContextEnricher` in `src/app/_lib/bootstrap.ts`. **Guard test:** `src/app/_lib/bootstrap.test.ts` fails if any file under `src/app` that calls `loadRequestContext(` does not import the bootstrap module, because a context loaded without the enricher would silently have empty department/branch scopes. `getCtxOrRedirect` is the normal entry and imports it.
+- Without an enricher result, `department`/`branch` scoped permissions match nothing (fail closed).
+
+### Employee-login link primitives
+
+- `memberships.employee_id` (nullable, composite FK to the HR employee row, partial unique index: one login per employee). `invitations.employee_id` lets an invitation create a membership that is already linked.
+- `setMembershipEmployee(ctx, membershipId, employeeId | null)` needs `core.user.manage`; the HR-side permission on the employee is checked by `hrm`. A caller can never change the link on their **own** membership (`SELF_LINK_CHANGE`), which stops privilege escalation through `own` scope. An employee already linked elsewhere is `EMPLOYEE_ALREADY_LINKED`; an unknown membership, malformed id or an employee from another tenant is `NotFoundError`. The change is audited and invalidates the membership's cached context.
+- `inviteUser` accepts an optional `employeeId`, so HR can invite a login directly from an employee record (`inviteEmployeeLogin`; passing `employeeId` needs `core.user.manage` in addition to `core.user.invite`).

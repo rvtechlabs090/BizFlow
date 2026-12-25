@@ -29,4 +29,5 @@ Checks: `npm run lint`, `npm run typecheck`, `npm run depcheck`, `npm run test`,
 
 - Setup, env vars, production notes: `docs/deployment/local-development.md`
 - Core module reference (tables, permissions, API, auth, limitations): `docs/modules/core.md`
+- HRM module reference (people, org structure, documents, lifecycle, CSV import): `docs/modules/hrm.md`
 - Architecture and plan: `docs/architecture/`
