@@ -94,7 +94,7 @@ describe("hrm leave approval scope and self-approval", () => {
     const o = await emp(ops);
     const r = await apply(o.ctx);
     for (const decision of ["approve", "reject"] as const) {
-      expect(await rejection(leave.decideLeave(manager, r.id, { decision }, db()))).toBeInstanceOf(NotFoundError);
+      expect(await rejection(leave.decideLeave(manager, r.id, { decision, note: "Not now" }, db()))).toBeInstanceOf(NotFoundError);
     }
     expect(await rejection(leave.getLeaveRequest(manager, r.id, db()))).toBeInstanceOf(NotFoundError);
     expect(await rejection(leave.cancelLeave(manager, r.id, {}, db()))).toBeInstanceOf(NotFoundError);
@@ -109,7 +109,7 @@ describe("hrm leave approval scope and self-approval", () => {
   it("nobody approves or rejects their own request, at any scope; another approver can", async () => {
     const own = await apply(manager, 1);
     for (const decision of ["approve", "reject"] as const) {
-      const e = await rejection(leave.decideLeave(manager, own.id, { decision }, db()));
+      const e = await rejection(leave.decideLeave(manager, own.id, { decision, note: "Not now" }, db()));
       expect(e).toBeInstanceOf(ForbiddenError);
       expect(code(e)).toBe("SELF_APPROVAL");
     }
@@ -117,7 +117,7 @@ describe("hrm leave approval scope and self-approval", () => {
 
     const hrOwn = await apply(hr, 2);
     expect(code(await rejection(leave.decideLeave(hr, hrOwn.id, { decision: "approve" }, db())))).toBe("SELF_APPROVAL");
-    expect(code(await rejection(leave.decideLeave(hr, hrOwn.id, { decision: "reject" }, db())))).toBe("SELF_APPROVAL");
+    expect(code(await rejection(leave.decideLeave(hr, hrOwn.id, { decision: "reject", note: "Not now" }, db())))).toBe("SELF_APPROVAL");
     expect((await leave.listPendingApprovals(hr, db())).some((x) => x.id === hrOwn.id)).toBe(false);
 
     for (const scope of ["own", "branch", "department", "all"] as const) {

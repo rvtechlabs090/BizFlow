@@ -6,7 +6,7 @@ import { EmptyState } from "@/components/feedback/EmptyState";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import { assertModule } from "@/modules/core";
-import { getMyBalances, listLeaveRequests } from "@/modules/hrm";
+import { currentLeaveDate, getMyBalances, listLeaveRequests } from "@/modules/hrm";
 import { ForbiddenError } from "@/lib/errors";
 import { orForbidden } from "../../_lib/forbidden";
 import { getCtxOrRedirect } from "../../_lib/getCtxOrRedirect";
@@ -31,7 +31,7 @@ export default async function LeavePage({ searchParams }: { searchParams: Promis
       canApply && { href: "/leave/apply", label: "Apply for leave", primary: true },
       has("hrm.leave.approve") && { href: "/leave/approvals", label: "Approvals" },
       has("hrm.leave.read") && { href: "/leave/calendar", label: "Team calendar" },
-      has("hrm.leave.manage") && { href: "/leave/balances", label: "Balances" },
+      (has("hrm.leave.manage") || has("hrm.leave.read")) && { href: "/leave/balances", label: "Balances" },
       has("hrm.leave.type.manage") && { href: "/leave/types", label: "Leave types" },
     ].filter((l): l is { href: string; label: string; primary?: boolean } => !!l);
 
@@ -42,6 +42,9 @@ export default async function LeavePage({ searchParams }: { searchParams: Promis
         ? await Promise.all([getMyBalances(ctx), listLeaveRequests(ctx, { mine: true, page: q.page, pageSize: q.pageSize, status: q.status })])
         : [[], { rows: [], total: 0 }];
     const year = balances[0]?.year;
+    // Tenant-timezone today: approved leave that already started can only be cancelled by HR (the server decides).
+    const today = hasOwn && linked ? await currentLeaveDate(ctx) : "";
+    const canManage = has("hrm.leave.manage");
 
     const rows: DataTableRow[] = list.rows.map((r) => {
       const range = formatRange(r.fromDate, r.toDate, r.halfDayPart);
@@ -55,7 +58,7 @@ export default async function LeavePage({ searchParams }: { searchParams: Promis
           reason: r.reason ?? "None",
           note: r.decisionNote ?? "None",
           actions:
-            r.status === "pending" || r.status === "approved" ? (
+            r.status === "pending" || (r.status === "approved" && (canManage || r.fromDate >= today)) ? (
               <div className="flex justify-end">
                 <CancelButton requestId={r.id} label={`${r.leaveTypeName} ${range}`} approved={r.status === "approved"} />
               </div>

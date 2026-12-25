@@ -7,6 +7,7 @@ import { employeeScopeWhere } from "../repo/leaveRepo";
 import { listApprovedLeaveInMonth } from "../repo/leaveCalendarRepo";
 import { parseOrThrow } from "../validation/leaveSchemas";
 import { todayIn } from "./dates";
+import { LEAVE_HORIZON_DAYS } from "./leave";
 import { isoWeekday, parseIsoDate, workingDaysFor } from "./workingDays";
 
 const READ = "hrm.leave.read";
@@ -36,9 +37,14 @@ export function monthEnd(month: string): string {
 /**
  * Approved leave overlapping `month` ('YYYY-MM') for the employees inside the caller's `hrm.leave.read`
  * scope (department managers: their department; own scope: themself). Only employee name, dates, type
- * and half-day part are returned: never the reason, decision note or any sensitive employee field.
+ * and half-day part are returned (`truncated` is true when more than `cap` requests matched and the rest were left out): never the reason, decision note or any sensitive employee field.
  */
-export async function listLeaveCalendar(ctx: RequestContext, input: unknown, db: Db = getAppDb()): Promise<LeaveCalendarEntry[]> {
+export async function listLeaveCalendar(
+  ctx: RequestContext,
+  input: unknown,
+  db: Db = getAppDb(),
+  cap: number = LEAVE_CALENDAR_CAP,
+): Promise<{ entries: LeaveCalendarEntry[]; truncated: boolean }> {
   assertModule(ctx, "hrm");
   assertPermission(ctx, READ);
   const { month } = parseOrThrow(monthSchema, input);
@@ -49,7 +55,9 @@ export async function listLeaveCalendar(ctx: RequestContext, input: unknown, db:
   return withTenant(
     ctx.tenantId,
     async (tx) => {
-      const rows = await listApprovedLeaveInMonth(tx, employeeScopeWhere(ctx, READ), first, last, LEAVE_CALENDAR_CAP);
+      const fetched = await listApprovedLeaveInMonth(tx, employeeScopeWhere(ctx, READ), first, last, cap + 1);
+      const truncated = fetched.length > cap;
+      const rows = truncated ? fetched.slice(0, cap) : fetched;
       const out = new Map<string, LeaveCalendarEntry>();
       for (const r of rows) {
         let e = out.get(r.employeeId);
@@ -63,7 +71,7 @@ export async function listLeaveCalendar(ctx: RequestContext, input: unknown, db:
           typeName: r.typeName,
         });
       }
-      return [...out.values()];
+      return { entries: [...out.values()], truncated };
     },
     db,
   );
@@ -93,7 +101,18 @@ export async function listMonthNonWorkingDays(ctx: RequestContext, input: unknow
   );
 }
 
+const addDays = (iso: string, n: number) => new Date(parseIsoDate(iso) + n * DAY_MS).toISOString().slice(0, 10);
+
+/** `YYYY-MM-DD` of today in the tenant's timezone. Needs any leave permission (apply, read or manage). */
+export async function currentLeaveDate(ctx: RequestContext, db: Db = getAppDb()): Promise<string> {
+  assertModule(ctx, "hrm");
+  if (![APPLY, READ, MANAGE].some((c) => ctx.permissions.has(c))) throw new ForbiddenError("PERMISSION_DENIED", "Permission denied");
+  return withTenant(ctx.tenantId, async (tx) => todayIn(await tenantTimezone(tx, ctx.tenantId)), db);
+}
+
 export type LeaveDaysPreview = {
+  /** Hints the server would turn into errors on submit (years, past start, horizon). */
+  warnings: string[];
   days: number;
   /** Dates in the range that are not counted, with why ("Weekly off day" or the holiday's name). */
   nonWorkingReasons: { date: string; reason: string }[];
@@ -130,7 +149,12 @@ export async function previewLeaveDays(ctx: RequestContext, input: unknown, db: 
         if (off.includes(isoWeekday(date))) reasons.push({ date, reason: holidayName.get(date) ?? "Weekly off day" });
         else if (holidayName.has(date)) reasons.push({ date, reason: holidayName.get(date)! });
       }
-      return { days, nonWorkingReasons: reasons };
+      const warnings: string[] = [];
+      const today = todayIn(await tenantTimezone(tx, ctx.tenantId));
+      if (v.from.slice(0, 4) !== v.to.slice(0, 4)) warnings.push("A request cannot span two calendar years. Split it at 31 December.");
+      if (v.from < today && !ctx.permissions.has(MANAGE)) warnings.push("Leave cannot start in the past.");
+      if (v.to > addDays(today, LEAVE_HORIZON_DAYS)) warnings.push(`Leave cannot end more than ${LEAVE_HORIZON_DAYS} days ahead.`);
+      return { days, nonWorkingReasons: reasons, warnings };
     },
     db,
   );

@@ -133,6 +133,7 @@ export {
   previewLeaveDays,
   listMonthNonWorkingDays,
   currentLeaveMonth,
+  currentLeaveDate,
   monthEnd,
   LEAVE_CALENDAR_CAP,
   type LeaveCalendarEntry,

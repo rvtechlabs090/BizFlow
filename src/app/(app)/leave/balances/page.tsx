@@ -20,7 +20,9 @@ export default async function BalancesPage({ searchParams }: { searchParams: Pro
   const ctx = await getCtxOrRedirect();
   return orForbidden(async () => {
     assertModule(ctx, "hrm");
-    assertPermission(ctx, "hrm.leave.manage");
+    const canManage = ctx.permissions.has("hrm.leave.manage");
+    const canRead = ctx.permissions.has("hrm.leave.read");
+    if (!canManage) assertPermission(ctx, "hrm.leave.read");
     const sp = await searchParams;
     const rawEmployee = firstParam(sp.employee);
     const employeeId = isUuid(rawEmployee) ? rawEmployee : undefined;
@@ -29,7 +31,7 @@ export default async function BalancesPage({ searchParams }: { searchParams: Pro
     const search = (firstParam(sp.q) ?? "").trim().slice(0, 100);
     const canList = ctx.permissions.has("hrm.employee.read");
     const people = canList ? (await listEmployees(ctx, { pageSize: 100, ...(search ? { search } : {}) })).rows : [];
-    const balances = employeeId ? await getEmployeeBalances(ctx, employeeId, year) : [];
+    const balances = employeeId && canRead ? await getEmployeeBalances(ctx, employeeId, year) : [];
     const chosen = people.find((p) => p.id === employeeId);
     const shownYear = balances[0]?.year ?? year;
     const name = chosen?.fullName ?? "this employee";
@@ -40,8 +42,12 @@ export default async function BalancesPage({ searchParams }: { searchParams: Pro
           Leave balances
         </h1>
         <p className="text-sm text-muted-foreground">
-          Choose an employee to see their balances and adjust them. Every adjustment needs a note and is recorded in the audit log.
+          {canManage
+            ? "Choose an employee to see their balances and adjust them. Every adjustment needs a note and is recorded in the audit log."
+            : "Choose an employee to see their balances. Only HR can adjust them."}
         </p>
+        {!canRead && <p className="text-sm text-muted-foreground">You can adjust balances but need permission to read leave to view them.</p>}
+        {people.length >= 100 && <p className="text-sm text-muted-foreground">Showing the first 100 employees. Search by name or number to find others.</p>}
         {!canList && <p className="text-sm text-muted-foreground">You need permission to read employees to pick someone from this page.</p>}
         <form method="get" className="flex flex-wrap items-end gap-2">
           <div className="grid gap-1.5">
@@ -102,7 +108,7 @@ export default async function BalancesPage({ searchParams }: { searchParams: Pro
                     <TableCell className="text-right">{b.pending}</TableCell>
                     <TableCell className="text-right">{b.paid && !b.allowNegative ? formatDays(b.available) : `${b.available} (no limit)`}</TableCell>
                     <TableCell className="text-right">
-                      <AdjustDialog employeeId={employeeId} employeeName={name} leaveTypeId={b.leaveTypeId} leaveTypeName={b.leaveTypeName} year={b.year} />
+                      {canManage && <AdjustDialog employeeId={employeeId} employeeName={name} leaveTypeId={b.leaveTypeId} leaveTypeName={b.leaveTypeName} year={b.year} />}
                     </TableCell>
                   </TableRow>
                 ))}

@@ -103,10 +103,18 @@ export const leaveApplySchema = z
   .refine((v) => v.toDate >= v.fromDate, { path: ["toDate"], message: "The end date cannot be before the start date" })
   .refine((v) => !v.halfDayPart || v.fromDate === v.toDate, { path: ["halfDayPart"], message: "A half day must be a single day" });
 
-export const leaveDecisionSchema = z.strictObject({
-  decision: z.enum(["approve", "reject"], "Choose approve or reject"),
-  note: optionalText("Note"),
-});
+/** Rejecting needs a trimmed note of at least 3 characters (the applicant is told why). */
+export const REJECT_NOTE_MIN = 3;
+export const leaveDecisionSchema = z
+  .strictObject({
+    decision: z.enum(["approve", "reject"], "Choose approve or reject"),
+    note: optionalText("Note"),
+  })
+  .superRefine((v, ctx) => {
+    if (v.decision === "reject" && (v.note ?? "").length < REJECT_NOTE_MIN) {
+      ctx.addIssue({ code: "custom", path: ["note"], message: `Enter a reason of at least ${REJECT_NOTE_MIN} characters` });
+    }
+  });
 
 export const leaveCancelSchema = z.strictObject({ note: optionalText("Note") });
 

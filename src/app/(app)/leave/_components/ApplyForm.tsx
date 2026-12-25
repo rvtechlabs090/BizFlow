@@ -179,6 +179,11 @@ function Fields({ types, employees, ownEmployee }: { types: TypeOption[]; employ
                 Not counted: {current.nonWorkingReasons.map((r) => `${formatIsoDate(r.date)} (${r.reason})`).join(", ")}
               </p>
             )}
+            {current.warnings.map((w) => (
+              <p key={w} className="text-destructive">
+                {w}
+              </p>
+            ))}
             {after && (
               <p className={after.ok ? undefined : "text-destructive"}>
                 {unlimited ? `Balance after this request: ${formatDays(after.value)} (no limit for this type)` : `Balance after this request: ${formatDays(after.value)}${after.ok ? "" : ", not enough"}`}

@@ -113,10 +113,14 @@ export function dayStatus(
   weeklyOffDays: readonly number[],
   holidays: ReadonlyMap<string, string>,
 ): DayStatus {
-  const r = requests.find((q) => q.from <= day.date && day.date <= q.to);
-  if (r) {
-    if (r.halfDayPart) return { kind: "half", label: `${r.typeName}, ${r.halfDayPart} half`, short: `${r.typeCode} ${r.halfDayPart === "first" ? "AM" : "PM"}` };
-    return { kind: "leave", label: r.typeName, short: r.typeCode };
+  const hits = requests.filter((q) => q.from <= day.date && day.date <= q.to);
+  if (hits.length > 0) {
+    // Two half-day requests (first + second) can fall on one day: show both, first half first.
+    const sorted = [...hits].sort((a, b) => (a.halfDayPart === "second" ? 1 : 0) - (b.halfDayPart === "second" ? 1 : 0));
+    const part = (r: CalendarRequest) => (r.halfDayPart ? `${r.typeCode} ${r.halfDayPart === "first" ? "AM" : "PM"}` : r.typeCode);
+    const label = (r: CalendarRequest) => (r.halfDayPart ? `${r.typeName}, ${r.halfDayPart} half` : r.typeName);
+    const allHalf = sorted.every((r) => r.halfDayPart);
+    return { kind: allHalf ? "half" : "leave", label: sorted.map(label).join(" and "), short: sorted.map(part).join(" / ") };
   }
   const h = holidays.get(day.date);
   if (h) return { kind: "holiday", label: `Holiday: ${h}`, short: "H" };

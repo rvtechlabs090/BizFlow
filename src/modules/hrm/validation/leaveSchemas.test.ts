@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   balanceAdjustSchema,
   leaveApplySchema,
+  leaveDecisionSchema,
   leaveTypeCreateSchema,
   leaveTypePatchSchema,
   policyInputSchema,
@@ -63,5 +64,19 @@ describe("leave request schemas", () => {
     expect(balanceAdjustSchema.safeParse({ year: 2027, delta: 0.25, note: "Fix" }).success).toBe(false);
     expect(balanceAdjustSchema.safeParse({ year: 2027, delta: 1, note: " " }).success).toBe(false);
     expect(balanceAdjustSchema.safeParse({ year: 1999, delta: 1, note: "Fix" }).success).toBe(false);
+  });
+});
+
+describe("leaveDecisionSchema", () => {
+  it("approve needs no note", () => {
+    expect(leaveDecisionSchema.safeParse({ decision: "approve" }).success).toBe(true);
+  });
+  it("reject needs a trimmed note of at least 3 characters, reported on note", () => {
+    for (const note of [undefined, "", "  ", "ab", "  ab  "]) {
+      const r = leaveDecisionSchema.safeParse({ decision: "reject", note });
+      expect(r.success).toBe(false);
+      if (!r.success) expect(r.error.issues[0]!.path).toEqual(["note"]);
+    }
+    expect(leaveDecisionSchema.safeParse({ decision: "reject", note: " abc " }).success).toBe(true);
   });
 });

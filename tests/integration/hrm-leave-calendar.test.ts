@@ -6,6 +6,8 @@ import { leaveRequests } from "@/modules/hrm/db/schema";
 import * as hrm from "@/modules/hrm";
 import { asTenant, createTestDatabase, rejection, type TestDatabase } from "./helpers/db";
 import { ctxFor, provisionWithOwner } from "./helpers/ctx";
+import { newId } from "@/lib/ids";
+import { branches } from "@/modules/core/db/schema";
 import { ctxWithHrm, mkDepartment, mkEmployee } from "./helpers/hrmFixtures";
 import { mkHoliday, mkLeaveTypes, today } from "./helpers/leaveFixtures";
 
@@ -22,6 +24,7 @@ describe("listLeaveCalendar and previewLeaveDays", () => {
   let own: RequestContext;
   let other: { tenantId: string; hr: RequestContext };
 
+  const entries = async (...a: Parameters<typeof hrm.listLeaveCalendar>) => (await hrm.listLeaveCalendar(...a)).entries;
   const insert = (
     tid: string,
     employeeId: string,
@@ -73,7 +76,7 @@ describe("listLeaveCalendar and previewLeaveDays", () => {
   });
 
   it("HR (all scope) sees every approved request overlapping the month, grouped by employee, never other statuses", async () => {
-    const cal = await hrm.listLeaveCalendar(hr, { month: "2031-03" }, db());
+    const cal = await entries(hr, { month: "2031-03" }, db());
     expect(cal.map((e) => e.name)).toEqual(["Anna A", "Ben B", "Cara C"]);
     const a = cal.find((e) => e.employeeId === anna)!;
     expect(a.requests.map((r) => [r.from, r.to])).toEqual([
@@ -86,27 +89,27 @@ describe("listLeaveCalendar and previewLeaveDays", () => {
   });
 
   it("month boundaries: February and April pick up the spanning requests only", async () => {
-    const feb = await hrm.listLeaveCalendar(hr, { month: "2031-02" }, db());
+    const feb = await entries(hr, { month: "2031-02" }, db());
     expect(feb.flatMap((e) => e.requests.map((r) => r.from))).toEqual(["2031-02-03", "2031-02-27"]);
-    const apr = await hrm.listLeaveCalendar(hr, { month: "2031-04" }, db());
+    const apr = await entries(hr, { month: "2031-04" }, db());
     expect(apr.flatMap((e) => e.requests.map((r) => r.from))).toEqual(["2031-03-31", "2031-04-07"]);
-    expect(await hrm.listLeaveCalendar(hr, { month: "2031-05" }, db())).toEqual([]);
+    expect(await entries(hr, { month: "2031-05" }, db())).toEqual([]);
   });
 
   it("a department manager sees only their department", async () => {
-    const cal = await hrm.listLeaveCalendar(manager, { month: "2031-03" }, db());
+    const cal = await entries(manager, { month: "2031-03" }, db());
     expect(cal.map((e) => e.name)).toEqual(["Anna A", "Ben B"]);
   });
 
   it("an own-scope employee sees only themself", async () => {
-    const cal = await hrm.listLeaveCalendar(own, { month: "2031-03" }, db());
+    const cal = await entries(own, { month: "2031-03" }, db());
     expect(cal.map((e) => e.employeeId)).toEqual([ben]);
   });
 
   it("another tenant never appears, and sees only its own", async () => {
-    const mine = await hrm.listLeaveCalendar(hr, { month: "2031-03" }, db());
+    const mine = await entries(hr, { month: "2031-03" }, db());
     expect(JSON.stringify(mine)).not.toContain("Zed");
-    const theirs = await hrm.listLeaveCalendar(other.hr, { month: "2031-03" }, db());
+    const theirs = await entries(other.hr, { month: "2031-03" }, db());
     expect(theirs.map((e) => e.name)).toEqual(["Zed Z"]);
   });
 
@@ -114,6 +117,38 @@ describe("listLeaveCalendar and previewLeaveDays", () => {
     const json = JSON.stringify(await hrm.listLeaveCalendar(hr, { month: "2031-03" }, db()));
     expect(json).not.toContain("SECRET");
     expect(json).not.toMatch(/reason|decisionNote|nic|dob|bank/i);
+  });
+
+  it("shows both halves when an employee has a first-half and a second-half request on one day", async () => {
+    const d = await mkEmployee(t, tenantId, { departmentId: ops, fullName: "Dee D" });
+    await insert(tenantId, d, types.annual.id, "2031-06-03", "2031-06-03", { days: "0.5", halfDayPart: "first" });
+    await insert(tenantId, d, types.annual.id, "2031-06-03", "2031-06-03", { days: "0.5", halfDayPart: "second" });
+    const [e] = await entries(hr, { month: "2031-06" }, db());
+    expect(e!.name).toBe("Dee D");
+    expect(e!.requests.map((r) => r.halfDayPart).sort()).toEqual(["first", "second"]);
+  });
+
+  it("branch scope shows only people in the caller's branch", async () => {
+    const branch = newId();
+    await asTenant(t.migratorDb, tenantId, (tx) => tx.insert(branches).values({ id: branch, tenantId, name: "Kandy" }));
+    const inB = await mkEmployee(t, tenantId, { departmentId: ops, branchId: branch, fullName: "Bea B" });
+    await insert(tenantId, inB, types.annual.id, "2031-07-07", "2031-07-07");
+    await insert(tenantId, cara, types.annual.id, "2031-07-08", "2031-07-08");
+    const viewer = await ctxWithHrm(t, tenantId, { "hrm.leave.read": "branch" }, { branchIds: [branch] });
+    expect((await entries(viewer, { month: "2031-07" }, db())).map((e) => e.name)).toEqual(["Bea B"]);
+    const noBranch = await ctxWithHrm(t, tenantId, { "hrm.leave.read": "branch" });
+    expect(await entries(noBranch, { month: "2031-07" }, db())).toEqual([]);
+  });
+
+  it("caps the result and says so; exactly at the cap is not truncated", async () => {
+    const full = await hrm.listLeaveCalendar(hr, { month: "2031-03" }, db());
+    expect(full.truncated).toBe(false);
+    const total = full.entries.reduce((n, e) => n + e.requests.length, 0);
+    const exact = await hrm.listLeaveCalendar(hr, { month: "2031-03" }, db(), total);
+    expect(exact.truncated).toBe(false);
+    const cut = await hrm.listLeaveCalendar(hr, { month: "2031-03" }, db(), total - 1);
+    expect(cut.truncated).toBe(true);
+    expect(cut.entries.reduce((n, e) => n + e.requests.length, 0)).toBe(total - 1);
   });
 
   it("needs hrm.leave.read and a valid month", async () => {
@@ -133,6 +168,12 @@ describe("listLeaveCalendar and previewLeaveDays", () => {
     expect((await hrm.listMonthNonWorkingDays(own, { month: "2031-04" }, db())).holidays).toEqual([]);
   });
 
+  it("currentLeaveDate is today in the tenant timezone and needs a leave permission", async () => {
+    expect(await hrm.currentLeaveDate(own, db())).toBe(today());
+    const none = await ctxWithHrm(t, tenantId, { "hrm.holiday.read": "all" });
+    expect(await rejection(hrm.currentLeaveDate(none, db()))).toBeInstanceOf(ForbiddenError);
+  });
+
   it("currentLeaveMonth is today's month in the tenant timezone", async () => {
     expect(await hrm.currentLeaveMonth(own, db())).toBe(today().slice(0, 7));
   });
@@ -147,7 +188,16 @@ describe("listLeaveCalendar and previewLeaveDays", () => {
       { date: "2031-03-15", reason: "Weekly off day" },
       { date: "2031-03-16", reason: "Weekly off day" },
     ]);
+    expect(p.warnings).toContain("Leave cannot end more than 366 days ahead.");
     expect((await hrm.previewLeaveDays(hr, { from: "2031-03-10", to: "2031-03-10", half: true }, db())).days).toBe(0.5);
+    // across a year boundary: counted, with a warning; a past start warns only without manage
+    const across = await hrm.previewLeaveDays(hr, { from: "2031-12-29", to: "2032-01-02" }, db());
+    expect(across.days).toBe(5);
+    expect(across.warnings.some((w) => w.includes("two calendar years"))).toBe(true);
+    const staff = await ctxWithHrm(t, tenantId, { "hrm.leave.apply": "all" }, { employeeId: ben });
+    expect((await hrm.previewLeaveDays(staff, { from: "2020-01-06", to: "2020-01-06" }, db())).warnings).toContain("Leave cannot start in the past.");
+    const manager2 = await ctxWithHrm(t, tenantId, { "hrm.leave.manage": "all" });
+    expect((await hrm.previewLeaveDays(manager2, { from: "2020-01-06", to: "2020-01-06" }, db())).warnings).toEqual([]);
     const noPerm = await ctxWithHrm(t, tenantId, { "hrm.leave.read": "all" });
     expect(await rejection(hrm.previewLeaveDays(noPerm, { from: "2031-03-10", to: "2031-03-10" }, db()))).toBeInstanceOf(ForbiddenError);
     expect(await rejection(hrm.previewLeaveDays(hr, { from: "2031-03-11", to: "2031-03-10" }, db()))).toBeInstanceOf(ValidationError);

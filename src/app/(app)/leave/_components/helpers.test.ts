@@ -86,6 +86,12 @@ describe("dayStatus", () => {
     const s = dayStatus(day("2031-03-10", 1), [req({ to: "2031-03-10", halfDayPart: "second" })], [], new Map());
     expect(s).toMatchObject({ kind: "half", short: "ANN PM", label: "Annual, second half" });
   });
+  it("shows both halves of one day, first half first", () => {
+    const first = req({ to: "2031-03-10", halfDayPart: "first" });
+    const second = req({ to: "2031-03-10", halfDayPart: "second", typeCode: "CAS", typeName: "Casual" });
+    const s = dayStatus(day("2031-03-10", 1), [second, first], [], new Map());
+    expect(s).toMatchObject({ kind: "half", short: "ANN AM / CAS PM", label: "Annual, first half and Casual, second half" });
+  });
   it("range ends are inclusive", () => {
     expect(dayStatus(day("2031-03-12", 3), [req()], [], new Map()).kind).toBe("leave");
     expect(dayStatus(day("2031-03-13", 4), [req()], [], new Map()).kind).toBe("none");

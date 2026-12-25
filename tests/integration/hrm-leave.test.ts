@@ -159,7 +159,7 @@ describe("hrm leave requests", () => {
       expect(code(await rejection(leave.applyLeave(e.ctx, { leaveTypeId: types.unpaid.id, fromDate: mon!, toDate: mon! }, db())))).toBe("LEAVE_OVERLAP");
       await leave.cancelLeave(e.ctx, r1.id, {}, db());
       const again = await leave.applyLeave(e.ctx, { leaveTypeId: types.unpaid.id, fromDate: mon!, toDate: addDays(mon!, 1) }, db());
-      await leave.decideLeave(hr, again.id, { decision: "reject", note: "No" }, db());
+      await leave.decideLeave(hr, again.id, { decision: "reject", note: "Nope" }, db());
       await leave.applyLeave(e.ctx, { leaveTypeId: types.annual.id, fromDate: mon!, toDate: addDays(mon!, 1) }, db());
     });
 
@@ -263,7 +263,7 @@ describe("hrm leave requests", () => {
       expect(detail.history[1]!.actorEmployeeId).toBe(hrEmployeeId);
       const again = await rejection(leave.decideLeave(hr, r.id, { decision: "approve" }, db()));
       expect(code(again)).toBe("LEAVE_NOT_PENDING");
-      expect(code(await rejection(leave.decideLeave(hr, r.id, { decision: "reject" }, db())))).toBe("LEAVE_NOT_PENDING");
+      expect(code(await rejection(leave.decideLeave(hr, r.id, { decision: "reject", note: "Not now" }, db())))).toBe("LEAVE_NOT_PENDING");
       expect(await outboxRows(t, tenantId, "LeaveApproved", r.id)).toHaveLength(1);
     });
 
@@ -526,7 +526,7 @@ describe("hrm leave requests", () => {
       const results = await Promise.allSettled([
         leave.decideLeave(hr, r.id, { decision: "approve" }, db()),
         leave.decideLeave(hr2, r.id, { decision: "approve" }, db()),
-        leave.decideLeave(hr2, r.id, { decision: "reject" }, db()),
+        leave.decideLeave(hr2, r.id, { decision: "reject", note: "Not now" }, db()),
       ]);
       expect(results.filter((x) => x.status === "fulfilled")).toHaveLength(1);
       expect(results.filter((x) => x.status === "rejected").every((x) => code((x as PromiseRejectedResult).reason) === "LEAVE_NOT_PENDING")).toBe(true);
