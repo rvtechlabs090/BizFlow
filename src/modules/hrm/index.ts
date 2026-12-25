@@ -72,3 +72,17 @@ export {
   type EmployeeLoginState,
 } from "./service/loginLink";
 // --- end Login access ---
+
+// --- Holidays (Phase 2B Task 4) ---
+export {
+  listHolidays,
+  createHoliday,
+  updateHoliday,
+  deleteHoliday,
+  seedHolidayTemplate,
+  currentHolidayYear,
+  type Holiday,
+} from "./service/holidays";
+export { countWorkingDays, isWorkingDay, workingDaysFor } from "./service/workingDays";
+export { FIXED_HOLIDAY_TEMPLATE } from "./validation/holidaySchemas";
+// --- end Holidays ---
