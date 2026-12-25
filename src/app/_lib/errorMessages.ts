@@ -50,6 +50,8 @@ const MESSAGES: Readonly<Record<string, string>> = {
   LEAVE_DATE_RANGE: "Leave cannot start in the past or end more than 366 days ahead.",
   LEAVE_ALREADY_STARTED: "This approved leave has already started. Ask HR to cancel it.",
   NO_EMPLOYEE_RECORD: "Your login is not linked to an employee record. Ask HR.",
+  LEAVE_ADJUSTMENT_RANGE: "The total adjustment for this balance must stay between -999.5 and 999.5 days.",
+  LEAVE_BALANCE_INCONSISTENT: "This leave balance does not match its requests. Ask HR to review it before trying again.",
 };
 
 export function friendlyMessage(code: string | undefined): string | undefined {

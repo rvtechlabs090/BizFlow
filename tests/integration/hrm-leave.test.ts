@@ -1,11 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { seedCatalogs } from "@/modules/core/tenancy/seed";
 import type { RequestContext } from "@/modules/core/tenancy/context";
 import * as leave from "@/modules/hrm/service/leave";
 import * as bal from "@/modules/hrm/service/leaveBalances";
 import * as hrm from "@/modules/hrm";
+import { employees } from "@/modules/hrm/db/schema";
 import { asTenant, createTestDatabase, rejection, type TestDatabase } from "./helpers/db";
 import { ctxFor, provisionWithOwner } from "./helpers/ctx";
 import { ctxWithHrm, mkDepartment, mkEmployee } from "./helpers/hrmFixtures";
@@ -347,6 +348,36 @@ describe("hrm leave requests", () => {
       expect(await rejection(leave.decideLeave(hr, r.id, { decision: "maybe" }, db()))).toBeInstanceOf(ValidationError);
     });
 
+    it("an exited employee's pending request cannot be approved but can be rejected (days released)", async () => {
+      const e = await newEmployee();
+      const [w0, w1] = mondays(2);
+      const year = Number(w0!.slice(0, 4));
+      const r1 = await leave.applyLeave(e.ctx, { leaveTypeId: types.annual.id, fromDate: w0!, toDate: addDays(w0!, 1) }, db());
+      const r2 = await leave.applyLeave(e.ctx, { leaveTypeId: types.annual.id, fromDate: w1!, toDate: addDays(w1!, 1) }, db());
+      await asTenant(t.migratorDb, tenantId, (tx) => tx.update(employees).set({ status: "terminated", leftOn: today() }).where(eq(employees.id, e.id)));
+      expect(code(await rejection(leave.decideLeave(hr, r1.id, { decision: "approve" }, db())))).toBe("EMPLOYEE_EXITED");
+      expect((await leave.getLeaveRequest(hr, r1.id, db())).status).toBe("pending");
+      expect((await leave.decideLeave(hr, r2.id, { decision: "reject", note: "Left" }, db())).status).toBe("rejected");
+      expect((await bal.getEmployeeBalances(hr, e.id, year, db())).find((x) => x.leaveTypeCode === "ANN")).toMatchObject({ pending: 2, taken: 0 });
+      expect(await outboxRows(t, tenantId, "LeaveApproved", r1.id)).toHaveLength(0);
+    });
+
+    it("cancel never clamps: balance drift fails cleanly and nothing changes", async () => {
+      const e = await newEmployee();
+      const [mon] = mondays(1);
+      const year = Number(mon!.slice(0, 4));
+      const r = await leave.applyLeave(e.ctx, { leaveTypeId: types.annual.id, fromDate: mon!, toDate: addDays(mon!, 1) }, db());
+      await leave.decideLeave(hr, r.id, { decision: "approve" }, db());
+      await asTenant(t.migratorDb, tenantId, (tx) =>
+        tx.execute(sql`update leave_balances set taken = 1 where employee_id = ${e.id} and leave_type_id = ${types.annual.id} and year = ${year}`),
+      );
+      expect(code(await rejection(leave.cancelLeave(hr, r.id, {}, db())))).toBe("LEAVE_BALANCE_INCONSISTENT");
+      expect((await leave.getLeaveRequest(hr, r.id, db())).status).toBe("approved");
+      expect((await balanceRow(t, tenantId, e.id, types.annual.id, year))!.taken).toBe(1);
+      expect(await stepRows(t, tenantId, r.id)).toHaveLength(2);
+      expect(await outboxRows(t, tenantId, "LeaveCancelled", r.id)).toHaveLength(0);
+    });
+
     it("a failure late in the decision rolls back status, balance, history, audit and event together", async () => {
       const e = await newEmployee();
       const [mon] = mondays(1);
@@ -391,6 +422,19 @@ describe("hrm leave requests", () => {
       const first = audits.find((a) => (a.after as { delta: number }).delta === 1.5)!;
       expect(first.before).toMatchObject({ adjusted: 0 });
       expect(first.after).toMatchObject({ adjusted: 1.5, delta: 1.5, note: "Overtime credit" });
+    });
+
+    it("adjustBalance keeps the total adjustment within the column range", async () => {
+      const e = await newEmployee();
+      const year = Number(today().slice(0, 4));
+      await bal.adjustBalance(hr, e.id, types.annual.id, year, 365, "a", db());
+      await bal.adjustBalance(hr, e.id, types.annual.id, year, 365, "b", db());
+      expect(await rejection(bal.adjustBalance(hr, e.id, types.annual.id, year, 365.5, "c", db()))).toBeInstanceOf(ValidationError);
+      const err = await rejection(bal.adjustBalance(hr, e.id, types.annual.id, year, 365, "c", db()));
+      expect(code(err)).toBe("LEAVE_ADJUSTMENT_RANGE");
+      expect((await bal.adjustBalance(hr, e.id, types.annual.id, year, 269.5, "d", db())).adjusted).toBe(999.5);
+      expect(code(await rejection(bal.adjustBalance(hr, e.id, types.annual.id, year, 0.5, "e", db())))).toBe("LEAVE_ADJUSTMENT_RANGE");
+      expect((await balanceRow(t, tenantId, e.id, types.annual.id, year))!.adjusted).toBe(999.5);
     });
 
     it("balances are created lazily with the resolved entitlement; prorated types are prorated in the joining year", async () => {
@@ -506,6 +550,26 @@ describe("hrm leave requests", () => {
         const approvedEvents = (await outboxRows(t, tenantId, "LeaveApproved", r.id)).length;
         expect((await outboxRows(t, tenantId, "LeaveCancelled", r.id)).length).toBe(approvedEvents);
       }
+    });
+
+    it("concurrent adjustBalance and applies lose no update and keep the balance consistent", async () => {
+      const e = await newEmployee();
+      const weeks = mondays(2);
+      const year = Number(weeks[0]!.slice(0, 4));
+      const days = weeks.flatMap((m) => [0, 1, 2, 3, 4].map((i) => addDays(m, i))).slice(0, 6);
+      const results = await Promise.allSettled([
+        ...days.map((d) => leave.applyLeave(e.ctx, { leaveTypeId: types.annual.id, fromDate: d, toDate: d }, db())),
+        ...[1, 1, -1, 1].map((d, i) => bal.adjustBalance(hr, e.id, types.annual.id, year, d, `adj ${i}`, db())),
+      ]);
+      const adjusts = results.slice(days.length);
+      expect(adjusts.every((r) => r.status === "fulfilled")).toBe(true);
+      const row = (await balanceRow(t, tenantId, e.id, types.annual.id, year))!;
+      expect(row.adjusted).toBe(2);
+      const applied = results.slice(0, days.length).filter((r) => r.status === "fulfilled").length;
+      const b = (await bal.getMyBalances(e.ctx, year, db())).find((x) => x.leaveTypeCode === "ANN")!;
+      expect(b.pending).toBe(applied);
+      expect(b.pending + b.taken).toBeLessThanOrEqual(b.entitled + b.adjusted);
+      expect(b.available).toBeGreaterThanOrEqual(0);
     });
 
     it("two concurrent cancels of an approved request: exactly one succeeds and one LeaveCancelled", async () => {

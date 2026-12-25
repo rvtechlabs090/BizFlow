@@ -1,8 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
 import { ForbiddenError, NotFoundError } from "@/lib/errors";
 import { newId } from "@/lib/ids";
 import { branches } from "@/modules/core/db/schema";
 import { seedCatalogs } from "@/modules/core/tenancy/seed";
+import { employees } from "@/modules/hrm/db/schema";
 import type { RequestContext } from "@/modules/core/tenancy/context";
 import * as leave from "@/modules/hrm/service/leave";
 import * as bal from "@/modules/hrm/service/leaveBalances";
@@ -146,6 +148,30 @@ describe("hrm leave approval scope and self-approval", () => {
     // a manager who can read (but not manage) a request cannot cancel it
     const m = await rejection(leave.cancelLeave(manager, r.id, {}, db()));
     expect(code(m)).toBe("PERMISSION_DENIED");
+  });
+
+  it("scope is evaluated at decision time: after a department transfer the old manager gets 404, the new one decides", async () => {
+    const s = await emp(sales);
+    const r = await apply(s.ctx);
+    await asTenant(t.migratorDb, tenantId, (tx) => tx.update(employees).set({ departmentId: ops }).where(eq(employees.id, s.id)));
+    expect(await rejection(leave.decideLeave(manager, r.id, { decision: "approve" }, db()))).toBeInstanceOf(NotFoundError);
+    expect(await rejection(leave.getLeaveRequest(manager, r.id, db()))).toBeInstanceOf(NotFoundError);
+    expect((await leave.listPendingApprovals(manager, db())).some((x) => x.id === r.id)).toBe(false);
+    const opsManagerId = await mkEmployee(t, tenantId, { departmentId: ops });
+    const opsManager = await ctxWithHrm(t, tenantId, { "hrm.leave.approve": "department" }, { employeeId: opsManagerId, departmentIds: [ops] });
+    expect((await leave.listPendingApprovals(opsManager, db())).some((x) => x.id === r.id)).toBe(true);
+    expect((await leave.decideLeave(opsManager, r.id, { decision: "approve" }, db())).status).toBe("approved");
+  });
+
+  it("listPendingApprovals for a login without an employee record: all scope sees everything, department scope nothing", async () => {
+    const s = await emp(sales);
+    const r = await apply(s.ctx, 4);
+    const allNoEmp = await ctxWithHrm(t, tenantId, { "hrm.leave.approve": "all" });
+    const deptNoEmp = await ctxWithHrm(t, tenantId, { "hrm.leave.approve": "department" });
+    const all = await leave.listPendingApprovals(allNoEmp, db());
+    expect(all.some((x) => x.id === r.id)).toBe(true);
+    expect(await leave.listPendingApprovals(deptNoEmp, db())).toEqual([]);
+    expect(await rejection(leave.decideLeave(deptNoEmp, r.id, { decision: "approve" }, db()))).toBeInstanceOf(NotFoundError);
   });
 
   it("branch-scoped approvers decide only their branch", async () => {

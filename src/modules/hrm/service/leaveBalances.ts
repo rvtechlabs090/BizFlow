@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ForbiddenError, NotFoundError } from "@/lib/errors";
+import { ConflictError, ForbiddenError, NotFoundError } from "@/lib/errors";
 import {
   assertModule,
   assertPermission,
@@ -29,6 +29,8 @@ import { balanceAdjustSchema, balanceYearSchema, parseOrThrow } from "../validat
 const READ = "hrm.leave.read";
 const APPLY = "hrm.leave.apply";
 const MANAGE = "hrm.leave.manage";
+/** `leave_balances.adjusted` is numeric(5,1); in half-day steps the largest total is 999.5. */
+const MAX_ADJUSTED = 999.5;
 
 /** Half-day integer helpers: all leave arithmetic is done on `days * 2` to stay exact. */
 export const toHalf = (days: number): number => Math.round(days * 2);
@@ -234,7 +236,11 @@ export async function adjustBalance(
       if (!type) throw new NotFoundError("Leave type not found");
       await lockTenantScope(tx, ctx.tenantId, leaveLockKey(employeeId));
       const b = await ensureBalanceForUpdate(tx, ctx.tenantId, emp, type, data.year);
-      const adjusted = fromHalf(toHalf(b.adjusted) + toHalf(data.delta));
+      const adjustedHalf = toHalf(b.adjusted) + toHalf(data.delta);
+      if (Math.abs(adjustedHalf) > toHalf(MAX_ADJUSTED)) {
+        throw new ConflictError("LEAVE_ADJUSTMENT_RANGE", `The total adjustment must stay between -${MAX_ADJUSTED} and ${MAX_ADJUSTED} days`);
+      }
+      const adjusted = fromHalf(adjustedHalf);
       await setBalanceAdjusted(tx, b.id, adjusted);
       await recordAudit(tx, ctx, {
         action: "leave_balance.adjusted",

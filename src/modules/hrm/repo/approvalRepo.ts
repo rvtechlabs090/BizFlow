@@ -9,7 +9,8 @@ export type ApprovalStepRow = {
   stepNo: number;
   decision: ApprovalDecision;
   note: string | null;
-  actorUserId: string;
+  /** Null for system actions (event handlers); the column becomes nullable in Task 6. */
+  actorUserId: string | null;
   actorEmployeeId: string | null;
   actorEmployeeName: string | null;
   decidedAt: Date;
@@ -21,7 +22,7 @@ export type ApprovalStepRow = {
  */
 export async function appendLeaveStep(
   tx: Tx,
-  v: { tenantId: string; requestId: string; actorUserId: string; actorEmployeeId: string | null; decision: ApprovalDecision; note: string | null },
+  v: { tenantId: string; requestId: string; actorUserId: string | null; actorEmployeeId: string | null; decision: ApprovalDecision; note: string | null },
 ): Promise<void> {
   const [r] = await tx
     .select({ n: sql<number>`coalesce(max(${approvalSteps.stepNo}), 0)::int` })
@@ -32,7 +33,8 @@ export async function appendLeaveStep(
     entityType: "leave_request",
     entityId: v.requestId,
     stepNo: (r?.n ?? 0) + 1,
-    actorUserId: v.actorUserId,
+    // The column is still NOT NULL until Task 6's migration; a null here fails loudly in the database.
+    actorUserId: v.actorUserId as string,
     actorEmployeeId: v.actorEmployeeId,
     decision: v.decision,
     note: v.note,

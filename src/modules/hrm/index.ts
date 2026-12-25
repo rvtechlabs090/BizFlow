@@ -114,6 +114,7 @@ export {
   listPendingApprovals,
   getLeaveRequest,
   LEAVE_HORIZON_DAYS,
+  PENDING_APPROVALS_CAP,
   type LeaveRequest,
   type LeaveRequestDetail,
 } from "./service/leave";

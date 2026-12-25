@@ -13,7 +13,7 @@ import {
 } from "@/modules/core";
 import { appendLeaveStep, listLeaveSteps, type ApprovalDecision, type ApprovalStepRow } from "../repo/approvalRepo";
 import { setBalanceTaken } from "../repo/balanceRepo";
-import { tenantTimezone } from "../repo/employeeRepo";
+import { ACTIVE_STATUSES, tenantTimezone } from "../repo/employeeRepo";
 import {
   employeeInScope,
   employeeScopeWhere,
@@ -49,10 +49,11 @@ const APPLY = "hrm.leave.apply";
 const READ = "hrm.leave.read";
 const APPROVE = "hrm.leave.approve";
 const MANAGE = "hrm.leave.manage";
-const EXITED = ["resigned", "terminated", "retired"];
 /** Furthest a request may end, in days after today (tenant timezone). */
 export const LEAVE_HORIZON_DAYS = 366;
 const DEFAULT_PAGE_SIZE = 25;
+/** Maximum rows `listPendingApprovals` returns. */
+export const PENDING_APPROVALS_CAP = 500;
 const DAY_MS = 86_400_000;
 
 export type LeaveRequest = LeaveRequestView;
@@ -62,6 +63,9 @@ const notFound = () => new NotFoundError("Leave request not found");
 const employeeNotFound = () => new NotFoundError("Employee not found");
 const typeNotFound = () => new NotFoundError("Leave type not found");
 const notPending = () => new ConflictError("LEAVE_NOT_PENDING", "This request has already been decided or cancelled");
+/** Resigned, terminated or retired (anything but active / on notice). */
+const hasExited = (status: string) => !(ACTIVE_STATUSES as readonly string[]).includes(status);
+const exited = () => new ConflictError("EMPLOYEE_EXITED", "This employee has left");
 const isUuid = (id: unknown): id is string => typeof id === "string" && z.uuid().safeParse(id).success;
 const asRequestId = (id: string) => {
   if (!isUuid(id)) throw notFound();
@@ -143,7 +147,7 @@ export async function applyLeave(ctx: RequestContext, input: unknown, db: Db = g
       await lockTenantScope(tx, ctx.tenantId, leaveLockKey(employeeId));
       const emp = await lockEmployeeForLeave(tx, employeeId);
       if (!emp) throw employeeNotFound();
-      if (EXITED.includes(emp.status)) throw new ConflictError("EMPLOYEE_EXITED", "This employee has left");
+      if (hasExited(emp.status)) throw exited();
 
       const type = await findLeaveTypeRow(tx, data.leaveTypeId);
       if (!type) throw typeNotFound();
@@ -211,6 +215,8 @@ export async function decideLeave(ctx: RequestContext, id: string, input: unknow
 
       const now = new Date();
       if (data.decision === "approve") {
+        // An exited employee's pending request can still be rejected (releasing the days), never approved.
+        if (hasExited(emp.status)) throw exited();
         const type = (await findLeaveTypeRow(tx, req.leaveTypeId))!;
         const year = Number(req.fromDate.slice(0, 4));
         const balance = await ensureBalanceForUpdate(tx, ctx.tenantId, emp, type, year);
@@ -305,7 +311,10 @@ export async function cancelLeave(ctx: RequestContext, id: string, input: unknow
       if (wasApproved) {
         const type = (await findLeaveTypeRow(tx, req.leaveTypeId))!;
         const balance = await ensureBalanceForUpdate(tx, ctx.tenantId, emp, type, Number(req.fromDate.slice(0, 4)));
-        await setBalanceTaken(tx, balance.id, fromHalf(Math.max(0, toHalf(balance.taken) - toHalf(req.days))));
+        const taken = toHalf(balance.taken) - toHalf(req.days);
+        // Never clamp: drift between requests and the balance must surface, and the transaction rolls back.
+        if (taken < 0) throw new ConflictError("LEAVE_BALANCE_INCONSISTENT", "The leave balance does not match this request; ask HR to review it");
+        await setBalanceTaken(tx, balance.id, fromHalf(taken));
       }
       const updated = await updateRequestStatus(tx, id, req.status as LeaveStatus, { status: "cancelled", cancelledBy: ctx.userId });
       if (!updated) throw notPending();
@@ -369,7 +378,11 @@ export async function listLeaveRequests(
   );
 }
 
-/** Pending requests the caller may decide: inside the `hrm.leave.approve` scope, never their own. Oldest first. */
+/**
+ * Pending requests the caller may decide: inside the `hrm.leave.approve` scope, never their own. Oldest first.
+ * Capped at `PENDING_APPROVALS_CAP` (500) rows; UI callers must not assume the list is complete beyond that
+ * (paging arrives with the approvals page, Task 7).
+ */
 export async function listPendingApprovals(ctx: RequestContext, db: Db = getAppDb()): Promise<LeaveRequest[]> {
   assertModule(ctx, "hrm");
   assertPermission(ctx, APPROVE);
@@ -381,7 +394,7 @@ export async function listPendingApprovals(ctx: RequestContext, db: Db = getAppD
           tx,
           employeeScopeWhere(ctx, APPROVE),
           { status: "pending", excludeEmployeeId: ctx.employeeId },
-          { limit: 500, offset: 0 },
+          { limit: PENDING_APPROVALS_CAP, offset: 0 },
           "oldest",
         )
       ).rows,
