@@ -16,6 +16,7 @@ const MESSAGES: Readonly<Record<string, string>> = {
   MODULE_NOT_IN_PLAN: "This module is not included in your plan.",
   MODULE_DEPENDENCY_DISABLED: "Enable the modules this one depends on first.",
   MODULE_REQUIRED_BY_OTHER: "Another enabled module depends on this one. Disable that module first.",
+  CREATE_BUSINESS_RATE_LIMITED: "You have created too many businesses recently. Please try again tomorrow.",
   PERMISSION_DENIED: "You do not have permission to do that.",
 };
 

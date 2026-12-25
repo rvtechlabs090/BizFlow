@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { and, count, eq } from "drizzle-orm";
 import type { Tx } from "@/modules/core/db/client";
 import { newId } from "@/lib/ids";
-import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
+import { ForbiddenError, NotFoundError, RateLimitedError, ValidationError } from "@/lib/errors";
 import {
   auditLogs,
   branches,
@@ -408,9 +408,9 @@ describe("seed catalogs and tenant provisioning", () => {
       ).toBeInstanceOf(NotFoundError);
       const disabled = await mkUser("disabled");
       await t.migratorDb.update(users).set({ status: "disabled" }).where(eq(users.id, disabled));
-      expect(
-        await rejection(provisionTenant(t.appDb, input({ ownerUserId: disabled }) as never)),
-      ).toBeInstanceOf(ForbiddenError);
+      const err = await rejection(provisionTenant(t.appDb, input({ ownerUserId: disabled }) as never));
+      expect(err).toBeInstanceOf(ForbiddenError);
+      expect((err as ForbiddenError).code).toBe("USER_NOT_ACTIVE");
       expect(await countTenants()).toBe(before);
     });
 
@@ -514,6 +514,17 @@ describe("seed catalogs and tenant provisioning", () => {
       const [plan] = await t.migratorDb.select().from(plans).where(eq(plans.id, subs[0]!.planId));
       expect(plan!.code).toBe("starter");
       expect(membershipId).toBeTruthy();
+    });
+
+    it("throttles per user: 5 per 24 h, the 6th is RateLimitedError; other users unaffected", async () => {
+      const userId = await mkUser("bizthrottle");
+      for (let i = 0; i < 5; i++) {
+        await createBusiness(t.appDb, { userId, name: `Throttle ${i}`, ip: "2.2.2.3" });
+      }
+      const err = await rejection(createBusiness(t.appDb, { userId, name: "Throttle 6", ip: "2.2.2.3" }));
+      expect(err).toBeInstanceOf(RateLimitedError);
+      const other = await mkUser("bizthrottle2");
+      await expect(createBusiness(t.appDb, { userId: other, name: "Fine", ip: "2.2.2.3" })).resolves.toHaveProperty("tenantId");
     });
   });
 });

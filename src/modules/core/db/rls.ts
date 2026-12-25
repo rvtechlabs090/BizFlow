@@ -72,7 +72,9 @@ const CMD_NAMES: Record<string, string> = {
  * RLS enabled and forced; a `tenant_isolation` policy that is PERMISSIVE, FOR ALL, TO PUBLIC, with
  * the standard expression as both USING and WITH CHECK; listed in `rlsTables`. Also flags
  * `rlsTables` entries without such a table, and any other permissive policy (on any public table)
- * reaching bizos_app directly, through PUBLIC, or through a role bizos_app is a member of.
+ * reaching bizos_app directly, through PUBLIC, or through a role bizos_app is a member of. Also flags
+ * any view in `public` over a tenant table without `security_invoker=true`, and any materialized view
+ * over a tenant table.
  */
 export async function findRlsProblems(db: Db): Promise<string[]> {
   const r = await db.execute<{
@@ -204,6 +206,32 @@ export async function findRlsProblems(db: Db): Promise<string[]> {
     if (!listed) problems.push(`${o.relname}: unexpected policy ${o.polname}`);
     else if (!shapeOk) {
       problems.push(`${o.relname}: definer policy ${o.polname} must be SELECT-only for bizos_migrator`);
+    }
+  }
+
+  // Views run with their OWNER's rights unless security_invoker=true, so a plain view over a
+  // tenant table would bypass RLS for the app role. Materialized views cannot be security
+  // invokers at all, so any matview over a tenant table is a problem too.
+  const views = await db.execute<{ relname: string; relkind: string; invoker: boolean }>(sql`
+    select distinct v.relname, v.relkind::text as relkind,
+      coalesce('security_invoker=true' = any (v.reloptions)
+               or 'security_invoker=on' = any (v.reloptions), false) as invoker
+    from pg_class v
+    join pg_namespace vn on vn.oid = v.relnamespace
+    join pg_rewrite rw on rw.ev_class = v.oid
+    join pg_depend d on d.classid = 'pg_rewrite'::regclass and d.objid = rw.oid
+                    and d.refclassid = 'pg_class'::regclass and d.refobjid <> v.oid
+    join pg_class t on t.oid = d.refobjid and t.relkind in ('r', 'p')
+    where vn.nspname = 'public' and v.relkind in ('v', 'm')
+      and exists (select 1 from pg_attribute a
+                  where a.attrelid = t.oid and a.attname = 'tenant_id'
+                    and a.attnum > 0 and not a.attisdropped)
+    order by 1`);
+  for (const v of views.rows) {
+    if (v.relkind === "m") {
+      problems.push(`${v.relname}: materialized view over a tenant table cannot enforce RLS`);
+    } else if (!v.invoker) {
+      problems.push(`${v.relname}: view over a tenant table must set security_invoker=true`);
     }
   }
   return problems;

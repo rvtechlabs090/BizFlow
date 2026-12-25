@@ -2,6 +2,8 @@
 
 import { redirect } from "next/navigation";
 import { createBusiness, getAppDb, getSessionInfo, setActiveTenant } from "@/modules/core";
+import { RateLimitedError } from "@/lib/errors";
+import { friendlyMessage } from "../../_lib/errorMessages";
 import { toActionFailure, type FormState } from "../../_lib/actionResult";
 import { formString } from "../../_lib/form";
 import { getRequestMeta } from "../../_lib/request";
@@ -22,6 +24,14 @@ export async function createBusinessAction(_prev: FormState, formData: FormData)
     });
     await setActiveTenant(getAppDb(), info.sessionId, tenantId);
   } catch (err) {
+    if (err instanceof RateLimitedError) {
+      return {
+        ok: false,
+        message: friendlyMessage("CREATE_BUSINESS_RATE_LIMITED")!,
+        code: "CREATE_BUSINESS_RATE_LIMITED",
+        values: { name },
+      };
+    }
     const failure = toActionFailure(err);
     if (!failure) throw err;
     return { ...failure, values: { name } };

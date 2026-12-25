@@ -1,41 +1,67 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const getEnv = vi.fn();
-vi.mock("@/lib/env", () => ({ getEnv }));
+vi.mock("@/lib/env", () => ({ getEnv: () => getEnv() }));
 
 describe("instrumentation register()", () => {
   const saved = { ...process.env };
   beforeEach(() => {
     getEnv.mockReset();
+    process.env.NEXT_RUNTIME = "nodejs";
     delete process.env.NEXT_PHASE;
   });
   afterEach(() => {
     process.env = { ...saved };
+    vi.restoreAllMocks();
   });
 
-  it("validates the environment on the nodejs runtime", async () => {
-    process.env.NEXT_RUNTIME = "nodejs";
+  async function run() {
     const { register } = await import("./instrumentation");
-    await register();
-    expect(getEnv).toHaveBeenCalledTimes(1);
-  });
+    return register();
+  }
 
-  it("propagates a validation failure so boot fails", async () => {
-    process.env.NEXT_RUNTIME = "nodejs";
+  it("exits 1 with a clear message when env is invalid in production", async () => {
+    process.env.NODE_ENV = "production";
     getEnv.mockImplementation(() => {
-      throw new Error("Invalid environment variables");
+      throw new Error("Invalid environment variables:\n  - DATA_ENCRYPTION_KEY: placeholder");
     });
-    const { register } = await import("./instrumentation");
-    await expect(register()).rejects.toThrow(/Invalid environment/);
+    const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    await run();
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(String(log.mock.calls[0]![0])).toContain("DATA_ENCRYPTION_KEY");
   });
 
-  it("does nothing on the edge runtime or during the production build", async () => {
-    const { register } = await import("./instrumentation");
-    process.env.NEXT_RUNTIME = "edge";
-    await register();
-    process.env.NEXT_RUNTIME = "nodejs";
+  it("rethrows (no exit) outside production", async () => {
+    process.env.NODE_ENV = "development";
+    getEnv.mockImplementation(() => {
+      throw new Error("bad env");
+    });
+    const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+    await expect(run()).rejects.toThrow("bad env");
+    expect(exit).not.toHaveBeenCalled();
+  });
+
+  it("does nothing during the production build or in other runtimes", async () => {
+    process.env.NODE_ENV = "production";
+    getEnv.mockImplementation(() => {
+      throw new Error("bad env");
+    });
+    const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
     process.env.NEXT_PHASE = "phase-production-build";
-    await register();
+    await run();
+    delete process.env.NEXT_PHASE;
+    process.env.NEXT_RUNTIME = "edge";
+    await run();
+    expect(exit).not.toHaveBeenCalled();
     expect(getEnv).not.toHaveBeenCalled();
+  });
+
+  it("is silent when env is valid", async () => {
+    process.env.NODE_ENV = "production";
+    const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+    await run();
+    expect(exit).not.toHaveBeenCalled();
+    expect(getEnv).toHaveBeenCalledOnce();
   });
 });

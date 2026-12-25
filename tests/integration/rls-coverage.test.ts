@@ -181,6 +181,28 @@ describe("RLS coverage", () => {
     );
   });
 
+  it("flags a view over a tenant table unless security_invoker=true; flags any matview", async () => {
+    const run = (q: string) => t.migratorDb.execute(sql.raw(q));
+    const mine = async () =>
+      (await findRlsProblems(t.migratorDb)).filter((p) => p.startsWith("rls_probe_view") || p.startsWith("rls_probe_mv"));
+    try {
+      await run(`create view rls_probe_view as select id, tenant_id from branches`);
+      expect(await mine()).toEqual(["rls_probe_view: view over a tenant table must set security_invoker=true"]);
+      await run(`alter view rls_probe_view set (security_invoker = true)`);
+      expect(await mine()).toEqual([]);
+      await run(`create materialized view rls_probe_mv as select id, tenant_id from branches`);
+      expect(await mine()).toEqual(["rls_probe_mv: materialized view over a tenant table cannot enforce RLS"]);
+      // A view over a table without tenant_id is not a concern.
+      await run(`drop materialized view rls_probe_mv`);
+      await run(`create view rls_probe_view_plain as select id from plans`);
+      expect(await mine()).toEqual([]);
+    } finally {
+      await run(`drop view if exists rls_probe_view_plain`);
+      await run(`drop materialized view if exists rls_probe_mv`);
+      await run(`drop view if exists rls_probe_view`);
+    }
+  });
+
   it("flags an extra permissive policy for bizos_app", async () => {
     const n = "rls_probe_extra";
     const problems = await probe(n, [

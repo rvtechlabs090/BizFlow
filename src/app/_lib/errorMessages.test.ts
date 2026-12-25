@@ -17,6 +17,7 @@ describe("friendlyMessage", () => {
     "MODULE_DEPENDENCY_DISABLED",
     "MODULE_REQUIRED_BY_OTHER",
     "PERMISSION_DENIED",
+    "CREATE_BUSINESS_RATE_LIMITED",
   ])("maps %s to a sentence", (code) => {
     const m = friendlyMessage(code);
     expect(m).toBeTruthy();

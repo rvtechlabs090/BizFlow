@@ -9,6 +9,7 @@ import {
 import type { Db, Tx } from "../db/client";
 import { recordAudit } from "../audit/audit";
 import { roleTemplates } from "../authz/roleTemplates";
+import { checkThrottle, type ThrottleLimit } from "../auth/throttle";
 import { setTenantContext } from "./withTenant";
 import {
   findActivePlan,
@@ -115,7 +116,7 @@ async function provisionOnce(
     const ownerStatus = await findUserStatus(tx, input.ownerUserId);
     if (!ownerStatus) throw new NotFoundError("User not found");
     if (ownerStatus !== "active") {
-      throw new ForbiddenError("user_not_active", "User is not active");
+      throw new ForbiddenError("USER_NOT_ACTIVE", "User is not active");
     }
     const plan = await findActivePlan(tx, input.planCode);
     if (!plan) throw new NotFoundError("Plan not found");
@@ -175,11 +176,17 @@ async function provisionOnce(
   });
 }
 
-/** Onboarding entry point: provisions a business for `userId` on the starter plan. */
+export const CREATE_BUSINESS_LIMIT = { max: 5, windowSec: 24 * 3600 } satisfies ThrottleLimit;
+
+/**
+ * Onboarding entry point: provisions a business for `userId` on the starter plan. Throttled per
+ * user (5 per 24 h, RateLimitedError) so one account cannot mass-create tenants and trials.
+ */
 export async function createBusiness(
   db: Db,
   input: { userId: string; name: string; ip: string; requestId?: string },
 ): Promise<{ tenantId: string; membershipId: string }> {
+  await checkThrottle(db, `createbiz:user:${input.userId}`, CREATE_BUSINESS_LIMIT);
   return provisionTenant(db, {
     name: input.name,
     ownerUserId: input.userId,
