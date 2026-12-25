@@ -27,6 +27,7 @@ const MESSAGES: Readonly<Record<string, string>> = {
   EMPLOYEE_NO_TAKEN: "This employee number is already in use.",
   NIC_TAKEN: "An employee with this NIC already exists.",
   EMPLOYEE_EXITED: "This employee has left, so the record can no longer be edited.",
+  MANAGER_DEPTH: "That manager choice would make the reporting chain longer than 20 levels.",
   MANAGER_CYCLE: "That manager choice would create a reporting loop or a chain that is too long.",
 };
 

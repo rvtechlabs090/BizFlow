@@ -24,7 +24,8 @@ const C = "hrm.employee.create";
 const U = "hrm.employee.update";
 const S = "hrm.employee.sensitive.read";
 const ALL = [R, C, U, S];
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Colombo", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 
 describe("hrm employees service", () => {
   let t: TestDatabase;
@@ -121,6 +122,19 @@ describe("hrm employees service", () => {
     await expect(createEmployee(ctx, person(), t.appDb)).resolves.toBeTruthy();
   });
 
+  it("parallel creates at the plan limit: exactly the allowed number succeed", async () => {
+    const tenantId = await newTenant();
+    const ctx = await ctxWithHrm(t, tenantId, ALL);
+    for (let i = 0; i < 23; i++) await mkEmployee(t, tenantId, { employeeNo: `Y${i}` });
+    const results = await Promise.allSettled(
+      Array.from({ length: 6 }, (_, i) => createEmployee(ctx, person({ firstName: `Q${i}` }), t.appDb)),
+    );
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(2);
+    for (const r of results) {
+      if (r.status === "rejected") expect((r.reason as ConflictError).code).toBe("PLAN_LIMIT");
+    }
+  });
+
   describe("scope", () => {
     it("all / department / own / unlinked", async () => {
       const tenantId = await newTenant();
@@ -153,6 +167,17 @@ describe("hrm employees service", () => {
       expect(await listEmployees(unlinked, {}, t.appDb)).toEqual({ rows: [], total: 0 });
       const deptNoIds = await ctxWithHrm(t, tenantId, { [R]: "department" });
       expect((await listEmployees(deptNoIds, {}, t.appDb)).total).toBe(0);
+    });
+
+    it("an own-scope caller cannot update, read history of or edit contacts of someone else", async () => {
+      const tenantId = await newTenant();
+      const me = await mkEmployee(t, tenantId);
+      const other = await mkEmployee(t, tenantId);
+      const own = await ctxWithHrm(t, tenantId, { [R]: "own", [U]: "own" }, { employeeId: me });
+      expect(await rejection(updateEmployee(own, other, { phone: "0771234567" }, {}, t.appDb))).toBeInstanceOf(NotFoundError);
+      expect(await rejection(listEmploymentHistory(own, other, t.appDb))).toBeInstanceOf(NotFoundError);
+      expect(await rejection(addEmergencyContact(own, other, { name: "A", relationship: "B", phone: "0771234567" }, t.appDb))).toBeInstanceOf(NotFoundError);
+      await expect(listEmploymentHistory(own, me, t.appDb)).resolves.toEqual([]);
     });
 
     it("another tenant's employee is NotFound", async () => {
@@ -336,7 +361,7 @@ describe("hrm employees service", () => {
       let prev = await mkEmployee(t, tenantId);
       for (let i = 0; i < 20; i++) prev = await mkEmployee(t, tenantId, { managerEmployeeId: prev });
       const deep = await rejection(createEmployee(ctx, person({ managerEmployeeId: prev }), t.appDb));
-      expect((deep as ConflictError).code).toBe("MANAGER_CYCLE");
+      expect((deep as ConflictError).code).toBe("MANAGER_DEPTH");
       const parent = await mkEmployee(t, tenantId);
       await expect(updateEmployee(ctx, c, { managerEmployeeId: parent }, {}, t.appDb)).resolves.toBeTruthy();
     });
@@ -359,6 +384,81 @@ describe("hrm employees service", () => {
       await removeEmergencyContact(ctx, e.id, d.emergencyContacts[0]!.id, t.appDb);
       expect((await getEmployee(ctx, e.id, t.appDb)).emergencyContacts).toHaveLength(0);
       expect(await rejection(removeEmergencyContact(ctx, e.id, newId(), t.appDb))).toBeInstanceOf(NotFoundError);
+    });
+  });
+
+  describe("hardening", () => {
+    it("moving an employee under a manager is bounded by the depth of their own reports", async () => {
+      const tenantId = await newTenant();
+      const ctx = await ctxWithHrm(t, tenantId, ALL);
+      let a = await mkEmployee(t, tenantId);
+      for (let i = 1; i < 20; i++) a = await mkEmployee(t, tenantId, { managerEmployeeId: a }); // A1..A20
+      const b1 = await mkEmployee(t, tenantId);
+      let b = b1;
+      for (let i = 1; i < 10; i++) b = await mkEmployee(t, tenantId, { managerEmployeeId: b }); // B1..B10
+      const err = await rejection(updateEmployee(ctx, b1, { managerEmployeeId: a }, {}, t.appDb));
+      expect((err as ConflictError).code).toBe("MANAGER_DEPTH");
+      // a shallow case passes
+      const shallow = await mkEmployee(t, tenantId);
+      await expect(updateEmployee(ctx, b1, { managerEmployeeId: shallow }, {}, t.appDb)).resolves.toBeTruthy();
+    });
+
+    it("audit names the sensitive fields that changed, never values or ciphertext", async () => {
+      const tenantId = await newTenant();
+      const ctx = await ctxWithHrm(t, tenantId, ALL);
+      const e = await createEmployee(ctx, person({ bankAccountNo: "11112222" }), t.appDb);
+      await updateEmployee(ctx, e.id, { bankAccountNo: "33334444" }, {}, t.appDb);
+      await updateEmployee(ctx, e.id, { bankAccountNo: "33334444" }, {}, t.appDb); // unchanged
+      const rows = await asTenant(t.migratorDb, tenantId, (tx) => tx.select().from(auditLogs).where(eq(auditLogs.action, "employee.updated")));
+      expect(rows).toHaveLength(2);
+      const changed = rows.map((r) => (r.after as { sensitiveChanged: string[] }).sensitiveChanged);
+      expect(changed.filter((c) => c.length)).toEqual([["bankAccountNo"]]);
+      expect(changed.filter((c) => !c.length)).toHaveLength(1);
+      const cipher = (await rawRow(tenantId, e.id)).bankAccountNo!;
+      const dump = JSON.stringify(rows);
+      expect(dump).not.toContain("33334444");
+      expect(dump).not.toContain("11112222");
+      expect(dump).not.toContain(cipher);
+    });
+
+    it("joinedOn is immutable; probation not before joining; dob in the past", async () => {
+      const tenantId = await newTenant();
+      const ctx = await ctxWithHrm(t, tenantId, ALL);
+      expect(await rejection(createEmployee(ctx, person({ probationEndsOn: "2026-01-04" }), t.appDb))).toBeInstanceOf(ValidationError);
+      expect(await rejection(createEmployee(ctx, person({ dob: today() }), t.appDb))).toBeInstanceOf(ValidationError);
+      const e = await createEmployee(ctx, person({ probationEndsOn: "2026-04-05", dob: "1990-01-01" }), t.appDb);
+      expect(await rejection(updateEmployee(ctx, e.id, { joinedOn: "2026-01-06" }, {}, t.appDb))).toBeInstanceOf(ValidationError);
+      expect(await rejection(updateEmployee(ctx, e.id, { probationEndsOn: "2025-12-01" }, {}, t.appDb))).toBeInstanceOf(ValidationError);
+      expect(await rejection(updateEmployee(ctx, e.id, { dob: "2999-01-01" }, {}, t.appDb))).toBeInstanceOf(ValidationError);
+    });
+
+    it("malformed ids are NotFound, not a database error", async () => {
+      const tenantId = await newTenant();
+      const ctx = await ctxWithHrm(t, tenantId, ALL);
+      const e = await createEmployee(ctx, person(), t.appDb);
+      expect(await rejection(getEmployee(ctx, "nope", t.appDb))).toBeInstanceOf(NotFoundError);
+      expect(await rejection(updateEmployee(ctx, "nope", { phone: "0771234567" }, {}, t.appDb))).toBeInstanceOf(NotFoundError);
+      expect(await rejection(listEmploymentHistory(ctx, "nope", t.appDb))).toBeInstanceOf(NotFoundError);
+      expect(await rejection(addEmergencyContact(ctx, "nope", { name: "A", relationship: "B", phone: "0771234567" }, t.appDb))).toBeInstanceOf(NotFoundError);
+      expect(await rejection(removeEmergencyContact(ctx, e.id, "nope", t.appDb))).toBeInstanceOf(NotFoundError);
+    });
+
+    it("a contact cannot be removed through another employee's id", async () => {
+      const tenantId = await newTenant();
+      const ctx = await ctxWithHrm(t, tenantId, ALL);
+      const e1 = await createEmployee(ctx, person(), t.appDb);
+      const e2 = await createEmployee(ctx, person({ firstName: "Bob" }), t.appDb);
+      const c = await addEmergencyContact(ctx, e1.id, { name: "A", relationship: "B", phone: "0771234567" }, t.appDb);
+      expect(await rejection(removeEmergencyContact(ctx, e2.id, c.id, t.appDb))).toBeInstanceOf(NotFoundError);
+      expect((await getEmployee(ctx, e1.id, t.appDb)).emergencyContacts).toHaveLength(1);
+    });
+
+    it("blank strings from forms clear optional fields", async () => {
+      const tenantId = await newTenant();
+      const ctx = await ctxWithHrm(t, tenantId, ALL);
+      const e = await createEmployee(ctx, person({ email: "", phone: "0771234567", departmentId: "" }), t.appDb);
+      expect(e.email).toBeNull();
+      expect((await updateEmployee(ctx, e.id, { phone: "" }, {}, t.appDb)).phone).toBeNull();
     });
   });
 
@@ -387,9 +487,12 @@ describe("hrm employees service", () => {
       expect(p3.rows.map((r) => r.employeeNo)).toEqual(["P6"]);
       expect(p1.total).toBe(7);
       expect((await listEmployees(ctx, { pageSize: 100000 }, t.appDb)).rows).toHaveLength(7);
-      for (let i = 7; i < 30; i++) await mkEmployee(t, tenantId, { employeeNo: `P${String(i).padStart(2, "0")}` });
+      for (let i = 7; i < 105; i++) await mkEmployee(t, tenantId, { employeeNo: `P${String(i).padStart(3, "0")}` });
       expect((await listEmployees(ctx, {}, t.appDb)).rows).toHaveLength(25);
-      expect((await listEmployees(ctx, { pageSize: 100000 }, t.appDb)).rows).toHaveLength(30);
+      const capped = await listEmployees(ctx, { pageSize: 100000 }, t.appDb);
+      expect(capped.rows).toHaveLength(100);
+      expect(capped.total).toBe(105);
+      expect((await listEmployees(ctx, { page: "2", pageSize: "50" }, t.appDb)).rows).toHaveLength(50);
     });
 
     it("filters by department, designation, branch and status", async () => {

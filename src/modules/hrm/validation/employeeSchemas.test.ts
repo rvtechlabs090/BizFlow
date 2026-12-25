@@ -3,6 +3,7 @@ import { ValidationError } from "@/lib/errors";
 import {
   emergencyContactSchema,
   employeeCreateSchema,
+  employeeQuerySchema,
   employeeUpdateSchema,
   parseOrThrow,
 } from "./employeeSchemas";
@@ -25,7 +26,7 @@ describe("employee schemas", () => {
     for (const ok of ["123456789V", "123456789x", "200012345678"]) {
       expect(employeeCreateSchema.safeParse({ ...base, nic: ok }).success).toBe(true);
     }
-    for (const bad of ["12345678V", "1234567890123", "abcdefghijkl", "123456789Z", ""]) {
+    for (const bad of ["12345678V", "1234567890123", "abcdefghijkl", "123456789Z"]) {
       expect(employeeCreateSchema.safeParse({ ...base, nic: bad }).success).toBe(false);
     }
   });
@@ -64,6 +65,17 @@ describe("employee schemas", () => {
     expect(employeeUpdateSchema.parse({ phone: null, departmentId: null }).phone).toBeNull();
     expect(employeeUpdateSchema.safeParse({}).success).toBe(false);
     expect(employeeUpdateSchema.safeParse({ departmentId: "not-a-uuid" }).success).toBe(false);
+  });
+
+  it("blank strings mean null; joinedOn is immutable; page numbers may be text", () => {
+    const v = employeeCreateSchema.parse({ ...base, email: "", nic: "", departmentId: "", employeeNo: "" });
+    expect(v).toMatchObject({ email: null, nic: null, departmentId: null });
+    expect(v.employeeNo).toBeUndefined();
+    expect(employeeUpdateSchema.parse({ phone: "" }).phone).toBeNull();
+    expect(employeeUpdateSchema.safeParse({ joinedOn: "2026-01-01" }).success).toBe(false);
+    expect(employeeQuerySchema.parse({ page: "2", pageSize: "50", search: "", departmentId: "" })).toEqual({ page: 2, pageSize: 50 });
+    expect(employeeQuerySchema.safeParse({ page: "0" }).success).toBe(false);
+    expect(employeeQuerySchema.safeParse({ pageSize: "abc" }).success).toBe(false);
   });
 
   it("emergency contact needs name, relationship and phone", () => {

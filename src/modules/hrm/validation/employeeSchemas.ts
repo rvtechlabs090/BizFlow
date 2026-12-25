@@ -38,36 +38,46 @@ const nic = z
   .transform((s) => s.toUpperCase())
   .refine((s) => NIC_OLD.test(s) || NIC_NEW.test(s), "Enter a valid NIC (9 digits + V/X, or 12 digits)");
 
+/** Forms send "" for blank optional inputs: treat it as null (cleared). */
+const blankToNull = <T extends z.ZodType>(schema: T) => z.preprocess((v) => (v === "" ? null : v), schema);
+/** Query strings arrive as text. */
+const numeric = <T extends z.ZodType>(schema: T) =>
+  z.preprocess((v) => (typeof v === "string" && v.trim() !== "" ? Number(v) : v), schema);
+const blankToUndefined = <T extends z.ZodType>(schema: T) => z.preprocess((v) => (v === "" ? undefined : v), schema);
+
 /** Fields editable after creation (and settable at creation). Nullable = may be cleared. */
 const editable = {
   firstName: name("First name"),
   lastName: name("Last name"),
-  email: email.nullable(),
-  phone: phone.nullable(),
-  address: text(500).nullable(),
-  gender: z.enum(genders).nullable(),
-  maritalStatus: z.enum(maritalStatuses).nullable(),
-  departmentId: uuid.nullable(),
-  designationId: uuid.nullable(),
-  branchId: uuid.nullable(),
-  managerEmployeeId: uuid.nullable(),
+  email: blankToNull(email.nullable()),
+  phone: blankToNull(phone.nullable()),
+  address: blankToNull(text(500).nullable()),
+  gender: blankToNull(z.enum(genders).nullable()),
+  maritalStatus: blankToNull(z.enum(maritalStatuses).nullable()),
+  departmentId: blankToNull(uuid.nullable()),
+  designationId: blankToNull(uuid.nullable()),
+  branchId: blankToNull(uuid.nullable()),
+  managerEmployeeId: blankToNull(uuid.nullable()),
   employmentType: z.enum(employmentTypes),
   joinedOn: isoDate,
-  probationEndsOn: isoDate.nullable(),
-  nic: nic.nullable(),
-  dob: isoDate.nullable(),
-  bankName: text(120).nullable(),
-  bankBranch: text(120).nullable(),
-  bankAccountNo: text(40).nullable(),
+  probationEndsOn: blankToNull(isoDate.nullable()),
+  nic: blankToNull(nic.nullable()),
+  dob: blankToNull(isoDate.nullable()),
+  bankName: blankToNull(text(120).nullable()),
+  bankBranch: blankToNull(text(120).nullable()),
+  bankAccountNo: blankToNull(text(40).nullable()),
 };
 
 /** Columns only `hrm.employee.sensitive.read` holders may set. */
 export const SENSITIVE_INPUT_KEYS = ["nic", "dob", "bankName", "bankBranch", "bankAccountNo"] as const;
 
 const { firstName, lastName, employmentType, joinedOn, ...optionalEditable } = editable;
+/** `joinedOn` is immutable after creation. */
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+const { joinedOn: _joinedOn, ...updatable } = editable;
 
 export const employeeCreateSchema = z.strictObject({
-  employeeNo: z.string().trim().regex(EMPLOYEE_NO, "1-30 characters: letters, digits and . _ / -").optional(),
+  employeeNo: blankToUndefined(z.string().trim().regex(EMPLOYEE_NO, "1-30 characters: letters, digits and . _ / -").optional()),
   firstName,
   lastName,
   employmentType,
@@ -78,7 +88,7 @@ export const employeeCreateSchema = z.strictObject({
 });
 
 export const employeeUpdateSchema = z
-  .strictObject(editable)
+  .strictObject(updatable)
   .partial()
   .refine((v) => Object.keys(v).length > 0, "Nothing to update");
 
@@ -89,13 +99,13 @@ export const emergencyContactSchema = z.strictObject({
 });
 
 export const employeeQuerySchema = z.strictObject({
-  search: z.string().trim().max(100).optional(),
-  departmentId: uuid.optional(),
-  designationId: uuid.optional(),
-  branchId: uuid.optional(),
-  status: z.enum(employeeStatuses).optional(),
-  page: z.number().int().min(1).optional(),
-  pageSize: z.number().int().min(1).optional(),
+  search: blankToUndefined(z.string().trim().max(100).optional()),
+  departmentId: blankToUndefined(uuid.optional()),
+  designationId: blankToUndefined(uuid.optional()),
+  branchId: blankToUndefined(uuid.optional()),
+  status: blankToUndefined(z.enum(employeeStatuses).optional()),
+  page: numeric(z.number().int().min(1)).optional(),
+  pageSize: numeric(z.number().int().min(1)).optional(),
 });
 
 export type EmployeeCreateInput = z.infer<typeof employeeCreateSchema>;

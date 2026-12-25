@@ -214,6 +214,19 @@ export async function managerChainFrom(tx: Tx, tenantId: string, managerId: stri
   return (r.rows as { id: string }[]).map((x) => x.id);
 }
 
+/** Deepest level below `employeeId` through manager links (0 = no reports), capped at 21. */
+export async function subtreeDepth(tx: Tx, tenantId: string, employeeId: string): Promise<number> {
+  const r = await tx.execute(sql`
+    with recursive sub(id, depth) as (
+      select id, 0 from employees where tenant_id = ${tenantId} and id = ${employeeId}
+      union all
+      select e.id, s.depth + 1 from employees e join sub s on e.manager_employee_id = s.id
+      where e.tenant_id = ${tenantId} and s.depth < 21
+    )
+    select coalesce(max(depth), 0)::int as d from sub`);
+  return (r.rows[0] as { d: number }).d;
+}
+
 export async function countActiveEmployees(tx: Tx): Promise<number> {
   const [r] = await tx
     .select({ n: count() })
