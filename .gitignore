@@ -46,3 +46,6 @@ next-env.d.ts
 # local
 .superpowers/
 !.env.example
+
+# uploaded files
+/storage

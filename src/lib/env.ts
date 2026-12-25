@@ -54,6 +54,16 @@ const schema = z
     DATA_ENCRYPTION_KEYS_OLD: oldKeys,
     SMTP_URL: z.string().min(1),
     MAIL_FROM: z.string().min(1),
+    /** Directory for uploaded files (local-disk FileStorage); git-ignored. */
+    FILE_STORAGE_DIR: z.preprocess(
+      (v) => (v === "" ? undefined : v),
+      z.string().min(1).default("./storage"),
+    ),
+    /** Maximum size of an uploaded document in bytes (photos are capped at 2 MiB). */
+    FILE_MAX_BYTES: z.preprocess(
+      (v) => (v === "" ? undefined : v),
+      z.coerce.number().int().min(1).max(26214400).default(5242880),
+    ),
     NODE_ENV: z.enum(["development", "test", "production"]),
     /**
      * Number of trusted reverse proxies in front of the app; the client ip is the Nth

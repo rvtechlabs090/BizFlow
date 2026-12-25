@@ -115,3 +115,17 @@ export { getSessionInfo, type SessionInfo } from "./auth/sessionInfo";
 // --- Audit log viewer (Task 12B) ---
 export { listAuditLogs, type AuditLogEntry } from "./audit/auditService";
 // --- end Audit log viewer ---
+
+// --- Files (Phase 2A Task 1) ---
+export type { FileStorage } from "./files/storage";
+export { getFileStorage } from "./files/storage";
+export { createLocalDiskStorage } from "./files/localDisk";
+export { validateUpload, type UploadKind } from "./files/validateUpload";
+export {
+  withUploadedFile,
+  readStoredFile,
+  detachFile,
+  discardStoredBytes,
+  type StoredFile,
+} from "./files/fileService";
+// --- end Files ---
