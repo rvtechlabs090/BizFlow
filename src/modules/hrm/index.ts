@@ -127,3 +127,9 @@ export {
   type LeaveBalance,
 } from "./service/leaveBalances";
 // --- end Leave requests ---
+
+// --- Reports (Phase 2B Task 8) ---
+export { getReport, REPORT_DEFS, REPORT_MAX_ROWS, type Report, type ReportColumn } from "./service/reports";
+export { toCsv, sanitizeCsvCell, type CsvColumn } from "./service/csv";
+export { REPORT_NAMES, isReportName, type ReportName } from "./validation/reportSchemas";
+// --- end Reports ---
