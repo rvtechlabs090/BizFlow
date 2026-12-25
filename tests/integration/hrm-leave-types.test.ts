@@ -69,6 +69,8 @@ describe("hrm leave types, policies and settings", () => {
     expect(await rejection(lt.updateHrmSettings(employee, { weeklyOffDays: [7] }, db()))).toBeInstanceOf(ForbiddenError);
     expect(await rejection(lt.seedLeaveTemplate(employee, db()))).toBeInstanceOf(ForbiddenError);
     expect(await lt.getHrmSettings(employee, db())).toEqual({ weeklyOffDays: [6, 7] });
+    const holidayOnly = await ctxWithPermissions(t, a.tenantId, ["hrm.holiday.read"]);
+    expect(await lt.getHrmSettings(holidayOnly, db())).toEqual({ weeklyOffDays: [6, 7] });
     const none = await ctxWithPermissions(t, a.tenantId, ["hrm.employee.read"]);
     expect(await rejection(lt.listLeaveTypes(none, {}, db()))).toBeInstanceOf(ForbiddenError);
     expect(await rejection(lt.getHrmSettings(none, db()))).toBeInstanceOf(ForbiddenError);
@@ -144,6 +146,8 @@ describe("hrm leave types, policies and settings", () => {
     expect(await rejection(lt.updateHrmSettings(ctxA, { weeklyOffDays: [8] }, db()))).toBeInstanceOf(ValidationError);
     const rows = await audits(a.tenantId, "hrm_settings.updated");
     expect(rows[0]!.after).toEqual({ weeklyOffDays: [5, 7] });
+    expect(rows[0]!.before).toEqual({ weeklyOffDays: [6, 7] });
+    expect(await rejection(lt.updateHrmSettings(ctxA, { weeklyOffDays: [1, 2, 3, 4, 5, 6, 7] }, db()))).toBeInstanceOf(ValidationError);
   });
 
   describe("resolveEntitlement", () => {
@@ -157,6 +161,17 @@ describe("hrm leave types, policies and settings", () => {
     it("type-specific beats null at the same tenure; higher tenure band wins", () => {
       expect(lt.resolveEntitlement(null, emp, type, [pol(null, 0, 11), pol("permanent", 0, 12)], 2026)).toBe(12);
       expect(lt.resolveEntitlement(null, emp, type, [pol("permanent", 0, 12), pol(null, 12, 14), pol(null, 60, 18)], 2026)).toBe(18);
+    });
+    it("a lower-tenure type-specific policy loses to a higher-tenure null policy", () => {
+      expect(lt.resolveEntitlement(null, emp, type, [pol("permanent", 0, 12), pol(null, 12, 14)], 2026)).toBe(14);
+    });
+    it("tenure edges on 1 January", () => {
+      const ps = [pol(null, 0, 7), pol(null, 12, 14)];
+      const at = (joinedOn: string) => lt.resolveEntitlement(null, { employmentType: "permanent", joinedOn }, type, ps, 2026);
+      expect(at("2025-01-02")).toBe(7); // 11 months
+      expect(at("2025-01-31")).toBe(7); // 11 months
+      expect(at("2025-01-01")).toBe(14); // 12 months
+      expect(at("2026-01-02")).toBe(7); // joined after 1 Jan: only the min 0 band
     });
     it("measures tenure on 1 January of the year", () => {
       const e = { employmentType: "permanent" as const, joinedOn: "2025-03-15" };

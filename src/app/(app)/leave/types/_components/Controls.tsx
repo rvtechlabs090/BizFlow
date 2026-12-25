@@ -69,7 +69,7 @@ export function PolicyDialog({ leaveTypeId, leaveTypeName }: { leaveTypeId: stri
           <DialogHeader>
             <DialogTitle>Add policy for {leaveTypeName}</DialogTitle>
             <DialogDescription>
-              The best matching policy sets the entitlement: the highest tenure band the employee has reached on 1 January wins. Saving an existing rule updates its days.
+              The policy with the longest-service band that applies wins; a policy for the employee&apos;s own employment type only wins over a general one at the same band. Tenure is measured on 1 January. Saving an existing rule updates its days.
             </DialogDescription>
           </DialogHeader>
           <ActionForm

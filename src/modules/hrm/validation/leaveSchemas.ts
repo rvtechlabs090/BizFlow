@@ -70,7 +70,8 @@ export const settingsSchema = z.strictObject({
   weeklyOffDays: z
     .array(z.number().int().min(1, "Days are 1 (Mon) to 7 (Sun)").max(7, "Days are 1 (Mon) to 7 (Sun)"), "Choose the weekly off days")
     .max(14, "Too many days")
-    .transform((d) => [...new Set(d)].sort((a, b) => a - b)),
+    .transform((d) => [...new Set(d)].sort((a, b) => a - b))
+    .refine((d) => d.length <= 6, "At least one day of the week must be a working day"),
 });
 
 export type LeaveTypeCreateInput = z.infer<typeof leaveTypeCreateSchema>;

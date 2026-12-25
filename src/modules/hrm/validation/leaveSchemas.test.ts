@@ -29,4 +29,9 @@ describe("leave schemas", () => {
     expect(settingsSchema.safeParse({ weeklyOffDays: [0] }).success).toBe(false);
     expect(settingsSchema.safeParse({ weeklyOffDays: [8] }).success).toBe(false);
   });
+  it("rejects all seven days off but allows none or six", () => {
+    expect(settingsSchema.safeParse({ weeklyOffDays: [1, 2, 3, 4, 5, 6, 7] }).success).toBe(false);
+    expect(settingsSchema.safeParse({ weeklyOffDays: [1, 2, 3, 4, 5, 6, 6, 6] }).success).toBe(true);
+    expect(settingsSchema.safeParse({ weeklyOffDays: [] }).success).toBe(true);
+  });
 });
