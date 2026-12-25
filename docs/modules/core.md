@@ -156,7 +156,17 @@ Other modules and `src/app` import only from this barrel. Permission = what the 
 
 ## 6. Domain events / outbox
 
-`outbox_events` and `publishEvent` exist and are RLS-protected, but **Phase 1 has no producers and no consumer/dispatcher**. Later phases publish events in the same transaction as the change. The payload is stored as given (not redacted): never put secrets in it.
+`outbox_events` and `publishEvent` are RLS-protected; producers publish in the same transaction as the change. The payload is stored as given (not redacted): never put secrets in it.
+
+**Consumer (Phase 2B).** Modules subscribe with `registerEventHandler(type, name, handler)` at bootstrap (idempotent by `(type, name)`; `clearEventHandlers()` for tests). A handler is `(tx, { id, tenantId, type, payload }) => Promise<void>` and runs inside the event's tenant transaction, so RLS applies and another tenant's rows are invisible. Audit rows written by handlers use a null actor (system).
+
+`processOutboxBatch({ db?, limitPerTenant?, tenantIds? })` iterates active tenants; per tenant, inside `withTenant`, it locks pending events (`attempts < 5`, `ORDER BY created_at, id FOR UPDATE SKIP LOCKED`, so concurrent consumers take disjoint events) and runs every handler of an event in a **savepoint**. All handlers succeed: `processed_at = now()`. Any failure: that event's handler writes roll back, `attempts` is incremented, a structured error is logged (type, event id, tenant id, handler name, message; never the payload) and the batch continues. After `MAX_ATTEMPTS = 5` failures the event is left unprocessed (poisoned, counted in the result and logged) for manual attention. Events whose type has **no registered handler are left untouched** (selected out by `type = ANY(registered types)`: not processed, no attempt bump, not poisoned), so events published before their handler exists or is deployed are never lost; they are reported as `skippedUnhandled`. A failure outside an event's savepoint (e.g. a lost connection) counts as `failed` for that tenant and the loop continues with the next tenant. Events of tenants that are not `active` are not processed. Logs carry error class and pg `code` only, never the message or payload. Returns `{ tenants, processed, failed, poisoned, skippedUnhandled }`.
+
+Delivery is **at-least-once** (handler writes and `processed_at` commit together, but anything that re-runs an event, such as resetting `processed_at`, runs its handlers again), so handlers must be idempotent.
+
+**No backoff (2B).** There is no `next_attempt_at`: a short outage can exhaust the 5 attempts and poison an event. Re-drive manually with `update outbox_events set attempts = 0 where id = '...'` and run the consumer on a modest schedule (every minute or few). Handlers are registered by `registerEventHandlers()` in `src/app/_lib/eventBootstrap.ts` (no `server-only`, so tsx can load it); the script, the route and `bootstrap.ts` all call it (guard test in `bootstrap.test.ts`). The route processes 50 events per tenant per call, the script 100.
+
+Triggers: `npm run events:process` (exits 1 if anything failed or is poisoned) and `POST /api/internal/events` with `Authorization: Bearer <EVENTS_CRON_SECRET>` (constant-time compare, secret min 32 chars; the route is 404 while the variable is unset and 401 with a wrong bearer; response `Cache-Control: no-store`). Scheduling is left to deployment (cron, pg-boss later).
 
 ## 7. Audit actions emitted
 

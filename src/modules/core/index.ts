@@ -141,3 +141,13 @@ export {
   type ContextEnrichment,
 } from "./tenancy/contextEnrichers";
 // --- end Context enrichers ---
+
+// --- Event consumer (Phase 2B Task 1) ---
+export {
+  registerEventHandler,
+  clearEventHandlers,
+  type EventHandler,
+  type OutboxEvent,
+} from "./events/registry";
+export { processOutboxBatch, safeErr, MAX_ATTEMPTS, type OutboxBatchResult } from "./events/consumer";
+// --- end Event consumer ---

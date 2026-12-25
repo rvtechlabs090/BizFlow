@@ -64,6 +64,11 @@ const schema = z
       (v) => (v === "" ? undefined : v),
       z.coerce.number().int().min(1).max(26214400).default(5242880),
     ),
+    /** Bearer secret for POST /api/internal/events; the route is 404 while unset. */
+    EVENTS_CRON_SECRET: z.preprocess(
+      (v) => (v === "" ? undefined : v),
+      z.string().min(32).optional(),
+    ),
     NODE_ENV: z.enum(["development", "test", "production"]),
     /**
      * Number of trusted reverse proxies in front of the app; the client ip is the Nth

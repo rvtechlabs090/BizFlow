@@ -19,4 +19,18 @@ describe("bootstrap wiring", () => {
     });
     expect(offenders.map((f) => path.relative(root, f))).toEqual([]);
   });
+
+  it("the event processors (script and internal route) register event handlers; bootstrap does too", () => {
+    const repo = path.resolve(root, "..", "..");
+    const files = [
+      path.join(repo, "scripts", "process-events.ts"),
+      path.join(root, "api", "internal", "events", "route.ts"),
+    ];
+    for (const f of files) {
+      const src = readFileSync(f, "utf8");
+      expect(src, f).toMatch(/eventBootstrap/);
+      expect(src, f).toMatch(/registerEventHandlers\(\)/);
+    }
+    expect(readFileSync(path.join(root, "_lib", "bootstrap.ts"), "utf8")).toMatch(/registerEventHandlers\(\)/);
+  });
 });

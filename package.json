@@ -18,7 +18,8 @@
     "seed": "tsx scripts/seed.ts",
     "platform:create-admin": "tsx scripts/create-platform-admin.ts",
     "db:rls-check": "tsx scripts/rls-check.ts",
-    "db:backfill-roles": "tsx scripts/backfill-role-permissions.ts"
+    "db:backfill-roles": "tsx scripts/backfill-role-permissions.ts",
+    "events:process": "tsx scripts/process-events.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.10.0",
