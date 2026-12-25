@@ -12,7 +12,8 @@ import { ctxWithHrm, mkDepartment, mkDesignation, mkEmployee } from "./helpers/h
 import { asTenant, createTestDatabase, rejection, type TestDatabase } from "./helpers/db";
 
 const IMPORT = "hrm.employee.import";
-const FULL = [IMPORT, "hrm.employee.sensitive.read", "hrm.department.manage", "hrm.designation.manage"];
+const CREATE = "hrm.employee.create";
+const FULL = [IMPORT, CREATE, "hrm.employee.sensitive.read", "hrm.department.manage", "hrm.designation.manage"];
 const HEAD = "employee_no,first_name,last_name,nic,dob,gender,marital_status,email,phone,address,department,designation,branch,manager_employee_no,employment_type,joined_on,probation_ends_on";
 const line = (o: Record<string, string>) =>
   HEAD.split(",").map((c) => {
@@ -54,6 +55,10 @@ describe("hrm employee import", () => {
     expect(await rejection(previewEmployeeImport(ctx, file, opts, t.appDb))).toBeInstanceOf(ForbiddenError);
     expect(await rejection(commitEmployeeImport(ctx, file, opts, t.appDb))).toBeInstanceOf(ForbiddenError);
     expect(() => getEmployeeImportTemplate(ctx)).toThrow(ForbiddenError);
+    const importOnly = await ctxWithHrm(t, tenantId, [IMPORT]);
+    expect(await rejection(previewEmployeeImport(importOnly, file, opts, t.appDb))).toBeInstanceOf(ForbiddenError);
+    expect(await rejection(commitEmployeeImport(importOnly, file, opts, t.appDb))).toBeInstanceOf(ForbiddenError);
+    expect(() => getEmployeeImportTemplate(importOnly)).toThrow(ForbiddenError);
     const noModule = { ...(await ctxWithHrm(t, tenantId, FULL)), enabledModules: new Set(["core"]) };
     expect(await rejection(commitEmployeeImport(noModule, file, opts, t.appDb))).toBeInstanceOf(ForbiddenError);
     expect(await all(tenantId)).toHaveLength(0);
@@ -252,7 +257,7 @@ describe("hrm employee import", () => {
   it("NIC and DOB need hrm.employee.sensitive.read, with no NIC existence probe", async () => {
     const { tenantId } = await setup();
     await mkEmployee(t, tenantId, { employeeNo: "OLD", nic: "199111111111" });
-    const lim = await ctxWithHrm(t, tenantId, [IMPORT]);
+    const lim = await ctxWithHrm(t, tenantId, [IMPORT, CREATE]);
     const pre = await previewEmployeeImport(lim, csv(p(1, { nic: "199111111111" }), p(2, { nic: "199222222222", dob: "1990-01-01" }), p(3)), opts, t.appDb);
     expect(pre.errors.map((e) => `${e.row}:${e.field}:${e.message}`)).toEqual([
       "2:nic:You are not allowed to set this field",
@@ -265,7 +270,7 @@ describe("hrm employee import", () => {
 
   it("createMissing needs the department / designation manage permissions", async () => {
     const { tenantId } = await setup();
-    const lim = await ctxWithHrm(t, tenantId, [IMPORT]);
+    const lim = await ctxWithHrm(t, tenantId, [IMPORT, CREATE]);
     const pre = await previewEmployeeImport(lim, csv(p(1, { department: "Sales", designation: "Rep" })), { createMissing: true }, t.appDb);
     expect(pre.errors.map((e) => `${e.field}:${e.message}`)).toEqual([
       "department:You may not create departments",

@@ -85,6 +85,13 @@ const schema = z
         message: "must not contain the current DATA_ENCRYPTION_KEY_ID",
       });
     }
+    if (e.NODE_ENV === "production" && !/^([/\\]|[A-Za-z]:[/\\])/.test(e.FILE_STORAGE_DIR)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["FILE_STORAGE_DIR"],
+        message: "must be an absolute path in production",
+      });
+    }
     if (e.NODE_ENV === "production") {
       const b = Buffer.from(e.DATA_ENCRYPTION_KEY, "base64");
       if (b.every((x) => x === b[0])) {

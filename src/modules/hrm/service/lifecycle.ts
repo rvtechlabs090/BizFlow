@@ -14,8 +14,8 @@ import {
 } from "@/modules/core";
 import {
   findEmployeeInScope,
+  detachPendingInvitations,
   linkedMembershipId,
-  lockTenantKey,
   tenantTimezone,
   updateEmployeeRow,
   type EmployeeRow,
@@ -134,7 +134,7 @@ export async function startLifecycleCase(
   return withTenant(
     ctx.tenantId,
     async (tx) => {
-      await lockTenantKey(tx, ctx.tenantId, "employees");
+      await lockTenantScope(tx, ctx.tenantId, "employees");
       const emp = await manageableEmployee(tx, ctx, employeeId);
       if (await findOpenCase(tx, employeeId, data.type)) {
         throw new ConflictError("CASE_ALREADY_OPEN", "An open case of this type already exists");
@@ -194,7 +194,7 @@ export async function toggleChecklistItem(
   return withTenant(
     ctx.tenantId,
     async (tx) => {
-      await lockTenantKey(tx, ctx.tenantId, "employees");
+      await lockTenantScope(tx, ctx.tenantId, "employees");
       const { c } = await openCaseFor(tx, ctx, caseId);
       const list = c.checklist as ChecklistItem[];
       if (!list.some((i) => i.key === key)) throw fieldError("itemKey", "Unknown checklist item");
@@ -237,7 +237,7 @@ export async function completeLifecycleCase(
   await withTenant(
     ctx.tenantId,
     async (tx) => {
-      await lockTenantKey(tx, ctx.tenantId, "employees");
+      await lockTenantScope(tx, ctx.tenantId, "employees");
       const { c, emp } = await openCaseFor(tx, ctx, caseId);
       if (c.type !== "resignation" && data.exitStatus !== undefined) {
         throw fieldError("exitStatus", "Only a resignation can be completed as resigned or retired");
@@ -277,6 +277,7 @@ export async function completeLifecycleCase(
           after: { employeeId: emp.id, type: other.type, reason: "employee_exited" },
         });
       }
+      const invitationsDetached = await detachPendingInvitations(tx, ctx.tenantId, emp.id);
       await insertHistory(tx, {
         tenantId: ctx.tenantId,
         employeeId: emp.id,
@@ -284,7 +285,7 @@ export async function completeLifecycleCase(
         changeType: "exit",
         from: { status: emp.status },
         to: { status, leftOn },
-        note: data.note ?? c.reason ?? null,
+        note: data.note ?? null,
         createdBy: ctx.userId,
       });
       const membershipId = await linkedMembershipId(tx, ctx.tenantId, emp.id);
@@ -294,7 +295,7 @@ export async function completeLifecycleCase(
         entityType: "employee",
         entityId: emp.id,
         before: { status: emp.status, leftOn: emp.leftOn },
-        after: { status, leftOn, caseId, type: c.type },
+        after: { status, leftOn, caseId, type: c.type, invitationsDetached },
       });
       for (const d of await clearDepartmentHeads(tx, emp.id)) {
         await recordAudit(tx, ctx, {
@@ -321,7 +322,7 @@ export async function cancelLifecycleCase(ctx: RequestContext, caseId: string, d
   await withTenant(
     ctx.tenantId,
     async (tx) => {
-      await lockTenantKey(tx, ctx.tenantId, "employees");
+      await lockTenantScope(tx, ctx.tenantId, "employees");
       const { c, emp } = await openCaseFor(tx, ctx, caseId);
       await closeOrUpdate(tx, caseId, { status: "cancelled" });
       let restored = false;
@@ -354,7 +355,7 @@ export async function confirmProbation(
   await withTenant(
     ctx.tenantId,
     async (tx) => {
-      await lockTenantKey(tx, ctx.tenantId, "employees");
+      await lockTenantScope(tx, ctx.tenantId, "employees");
       const emp = await manageableEmployee(tx, ctx, employeeId);
       if (emp.employmentType !== "probation") {
         throw new ConflictError("NOT_ON_PROBATION", "Only an employee on probation can be confirmed");

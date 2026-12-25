@@ -1,4 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 
 /**
  * Shared e2e environment. The first process to load this (the Playwright runner) generates the
@@ -30,8 +33,11 @@ export function serverEnv(): Record<string, string> {
   if (!appUrl || !migratorUrl) throw new Error("DATABASE_URL and DATABASE_MIGRATOR_URL must be set (see .env.example)");
   process.env.E2E_SESSION_PEPPER ??= randomBytes(32).toString("hex");
   process.env.E2E_DATA_KEY ??= randomBytes(32).toString("base64");
+  // Uploads from the e2e run go to a per-run temp dir (removed in global teardown), never ./storage.
+  process.env.E2E_STORAGE_DIR ??= mkdtempSync(path.join(tmpdir(), "bizos-e2e-storage-"));
   return {
     NODE_ENV: "production",
+    FILE_STORAGE_DIR: process.env.E2E_STORAGE_DIR,
     DATABASE_URL: withDatabase(appUrl, db),
     DATABASE_MIGRATOR_URL: withDatabase(migratorUrl, db),
     APP_URL: E2E_BASE_URL,

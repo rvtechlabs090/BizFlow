@@ -167,7 +167,16 @@ export async function deleteDepartment(ctx: RequestContext, id: string, db: Db =
       if ((await countChildDepartments(tx, id)) > 0 || (await countDepartmentEmployees(tx, id)) > 0) {
         throw new ConflictError("DEPARTMENT_NOT_EMPTY", "Move its employees and sub-departments elsewhere first");
       }
-      await deleteDepartmentRow(tx, id);
+      try {
+        await deleteDepartmentRow(tx, id);
+      } catch (err) {
+        // A concurrent move into this department (employee/child FK) slipped past the counts.
+        const e = err as { code?: unknown; cause?: { code?: unknown } };
+        if ((e.cause?.code ?? e.code) === "23503") {
+          throw new ConflictError("DEPARTMENT_NOT_EMPTY", "Move its employees and sub-departments elsewhere first");
+        }
+        throw err;
+      }
       await recordAudit(tx, ctx, { action: "department.deleted", entityType: "department", entityId: id, before: audited(before) });
     },
     db,

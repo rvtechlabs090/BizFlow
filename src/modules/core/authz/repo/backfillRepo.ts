@@ -1,4 +1,4 @@
-import { and, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { tenants } from "../../db/schema";
 import { rolePermissions, roles } from "../../db/schema";
 import type { Db } from "../../db/client";
@@ -30,7 +30,7 @@ export async function backfillTenantRoles(
     const roleRows = await tx
       .select({ id: roles.id, key: roles.key })
       .from(roles)
-      .where(and(inArray(roles.key, [...roleKeys])));
+      .where(and(eq(roles.tenantId, tenantId), inArray(roles.key, [...roleKeys])));
     const out = new Map<string, PermissionGrant[]>();
     if (roleRows.length === 0) return out;
     const existing = await tx

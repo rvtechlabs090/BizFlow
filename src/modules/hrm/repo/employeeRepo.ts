@@ -35,11 +35,6 @@ const scopeWhere = (ctx: RequestContext, code: string): SQL | undefined =>
     branchId: employees.branchId,
   });
 
-/** Serializes writers of one tenant for `key` (plan limit, numbering, manager chains). */
-export async function lockTenantKey(tx: Tx, tenantId: string, key: string): Promise<void> {
-  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${tenantId} || ':' || ${key}, 0))`);
-}
-
 /** Atomic per-tenant counter; `EMP-0001` style. Callers hold the employees lock. */
 export async function nextEmployeeNumber(tx: Tx, tenantId: string): Promise<string> {
   const [r] = await tx
@@ -272,6 +267,18 @@ export async function linkedMembershipId(tx: Tx, tenantId: string, employeeId: s
     sql`select id from memberships where tenant_id = ${tenantId} and employee_id = ${employeeId} limit 1`,
   );
   return (r.rows[0] as { id: string } | undefined)?.id ?? null;
+}
+
+/**
+ * Pending invitations that carry this employee's id stop linking on acceptance (the invite itself stays
+ * valid). Raw SQL on core's table, like the other cross-module reads here. Returns how many changed.
+ */
+export async function detachPendingInvitations(tx: Tx, tenantId: string, employeeId: string): Promise<number> {
+  const r = await tx.execute(
+    sql`update invitations set employee_id = null, updated_at = now()
+        where tenant_id = ${tenantId} and employee_id = ${employeeId} and accepted_at is null`,
+  );
+  return r.rowCount ?? 0;
 }
 
 export async function listEmergencyContacts(tx: Tx, employeeId: string): Promise<EmergencyContactRow[]> {

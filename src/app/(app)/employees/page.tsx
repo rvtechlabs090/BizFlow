@@ -54,7 +54,7 @@ export default async function EmployeesPage({
         Add employee
       </Link>
     ) : undefined;
-    const importButton = ctx.permissions.has("hrm.employee.import") ? (
+    const importButton = ctx.permissions.has("hrm.employee.import") && ctx.permissions.has("hrm.employee.create") ? (
       <Link href="/employees/import" className={buttonVariants({ variant: "outline" })}>
         Import CSV
       </Link>

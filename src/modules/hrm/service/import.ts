@@ -16,7 +16,6 @@ import { insertDesignationRow } from "../repo/designationRepo";
 import {
   countActiveEmployees,
   insertEmployee,
-  lockTenantKey,
   managerChainFrom,
   nextEmployeeNumber,
   planEmployeeLimit,
@@ -37,6 +36,7 @@ import {
 } from "../validation/importSchema";
 
 const IMPORT = "hrm.employee.import";
+const CREATE = "hrm.employee.create";
 const SENSITIVE = "hrm.employee.sensitive.read";
 const CAMEL_TO_COLUMN: Record<string, string> = { probationEndsOn: "probation_ends_on", dob: "dob" };
 const MAX_MANAGER_DEPTH = 20;
@@ -261,13 +261,15 @@ async function analyze(tx: Tx, ctx: RequestContext, csvText: string, createMissi
 
 const guard = (ctx: RequestContext) => {
   assertModule(ctx, "hrm");
+  // Importing creates employees, so it needs both permissions (create has its own scope/audit story).
   assertPermission(ctx, IMPORT);
+  assertPermission(ctx, CREATE);
 };
 
 const sortedErrors = (errors: ImportRowError[]) =>
   [...errors].sort((a, b) => a.row - b.row || a.field.localeCompare(b.field));
 
-/** Needs `hrm.employee.import`. Read-only: validates the file and reports what a commit would do. */
+/** Needs `hrm.employee.import` and `hrm.employee.create`. Read-only: validates the file and reports what a commit would do. */
 export async function previewEmployeeImport(
   ctx: RequestContext,
   csvText: string,
@@ -316,7 +318,7 @@ const auditedRow = (p: Planned, employeeNo: string, ids: { departmentId: string 
 });
 
 /**
- * Needs `hrm.employee.import`. All-or-nothing in one transaction: any row error throws
+ * Needs `hrm.employee.import` and `hrm.employee.create`. All-or-nothing in one transaction: any row error throws
  * `ValidationError` (nothing is written); plan-limit overflow throws `ConflictError("PLAN_LIMIT")`.
  */
 export async function commitEmployeeImport(
@@ -330,7 +332,7 @@ export async function commitEmployeeImport(
     ctx.tenantId,
     async (tx) => {
       // Same lock as createEmployee/updateEmployee: numbering, plan limit and duplicate checks stay exact.
-      await lockTenantKey(tx, ctx.tenantId, "employees");
+      await lockTenantScope(tx, ctx.tenantId, "employees");
       if (opts.createMissing) {
         await lockTenantScope(tx, ctx.tenantId, "departments");
         await lockTenantScope(tx, ctx.tenantId, "designations");
@@ -436,7 +438,7 @@ export async function commitEmployeeImport(
   );
 }
 
-/** Needs `hrm.employee.import`. The downloadable template (header plus one example row). */
+/** Needs `hrm.employee.import` and `hrm.employee.create`. The downloadable template (header plus one example row). */
 export function getEmployeeImportTemplate(ctx: RequestContext): string {
   guard(ctx);
   return importTemplateCsv();

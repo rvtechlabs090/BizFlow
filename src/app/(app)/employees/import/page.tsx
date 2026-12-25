@@ -11,6 +11,7 @@ export default async function ImportEmployeesPage() {
   return orForbidden(async () => {
     assertModule(ctx, "hrm");
     assertPermission(ctx, "hrm.employee.import");
+    assertPermission(ctx, "hrm.employee.create");
     return (
       <section className="grid gap-4" aria-labelledby="import-heading">
         <div>

@@ -86,7 +86,7 @@ Scope per permission is `all | branch | department | own`. The request context c
 | Photo and documents | `setEmployeePhoto`, `removeEmployeePhoto`, `openEmployeePhoto`, `uploadDocument`, `listDocuments`, `openDocument`, `deleteDocument` | photo: employee read/update; documents: `hrm.document.read/manage` (scoped) |
 | Lifecycle | `startLifecycleCase`, `toggleChecklistItem`, `completeLifecycleCase`, `cancelLifecycleCase`, `confirmProbation`, `listLifecycleCases` | `hrm.lifecycle.read/manage` (scoped) |
 | Login link | `linkEmployeeLogin`, `unlinkEmployeeLogin`, `inviteEmployeeLogin`, `getEmployeeLoginState` | Link and invite: `hrm.employee.update` on that employee **and** `core.user.manage` **and** `hrm.employee.sensitive.read` (invite also `core.user.invite`). Unlink: `hrm.employee.update` and `core.user.manage` only. The `department_manager` and `employee` templates lack `sensitive.read`, so they cannot link or invite |
-| Import | `previewEmployeeImport`, `commitEmployeeImport`, `getEmployeeImportTemplate` | `hrm.employee.import` (+ see section 9) |
+| Import | `previewEmployeeImport`, `commitEmployeeImport`, `getEmployeeImportTemplate` | `hrm.employee.import` + `hrm.employee.create` (+ see section 9) |
 | Context | `hrmContextEnricher` | registered in `src/app/_lib/bootstrap.ts` |
 
 Routes (permission-checked handlers): `GET /api/hrm/employees/[id]/photo`, `GET /api/hrm/documents/[id]`, `GET /api/hrm/import-template`.
@@ -117,13 +117,13 @@ Case: `open -> completed | cancelled`. One open case per type per employee (`CAS
 
 - **Onboarding:** checklist (contract signed, documents collected, bank details, equipment, orientation); completing needs every item done (`CHECKLIST_INCOMPLETE`).
 - **Resignation / termination:** requires `last_working_day` (and optional notice date and reason); starting one sets the employee `on_notice`. Completing needs `last_working_day <= today` in the tenant timezone, otherwise `LAST_DAY_IN_FUTURE`. A resignation may complete as `resigned` or `retired`; a termination as `terminated`. Cancelling returns the employee to `active`.
-- **On exit completion** (one transaction): employee status and `left_on` set, an `exit` history row written, **every department the employee headed loses its head**, **all other open cases of the person are cancelled** (audited with reason `employee_exited`), and `EmployeeExited` is published. Direct reports are **not** reassigned automatically.
+- **On exit completion** (one transaction): employee status and `left_on` set, an `exit` history row written (its note is only what HR typed on completion; the case reason is never copied, and `exit`/`status` history notes are shown only to `hrm.lifecycle.read` holders), **still-pending invitations that carry the employee id lose it** (the invite stays valid but no longer links; the count goes in the `employee.exited` audit as `invitationsDetached`), **every department the employee headed loses its head**, **all other open cases of the person are cancelled** (audited with reason `employee_exited`), and `EmployeeExited` is published. Direct reports are **not** reassigned automatically.
 - **Probation confirmation:** only for `employment_type = probation` (`NOT_ON_PROBATION`); `confirmed_on` between joined date and today; employment type becomes `permanent`.
-- **P4:** exiting does **not** disable the person's login (HR may need the final payslip later). The exit screen warns and links to Users; the event carries `membershipId`. Revisit in Phase 6/7. To limit what the still-enabled login can do, `hrmContextEnricher` returns no `departmentIds`/`branchIds` for an employee whose status is resigned, terminated or retired: department/branch-scoped access ends at exit, while `own` scope on their own record keeps working.
+- **P4:** exiting does **not** disable the person's login (HR may need the final payslip later). The exit screen warns and links to Users; the event carries `membershipId`. Revisit in Phase 6/7. To limit what the still-enabled login can do, `hrmContextEnricher` returns no `departmentIds`/`branchIds` for an employee whose status is resigned, terminated or retired: department/branch-scoped access ends at exit, while `own` scope on their own record keeps working. **`all`-scope grants are not touched**: an exited `hr_officer`/`payroll_manager` keeps reading every employee (sensitive fields included) until the login is disabled.
 
 ## 9. CSV import contract
 
-Permission `hrm.employee.import`. Two steps over the same text: `previewEmployeeImport` (parses, validates, reports; writes nothing) and `commitEmployeeImport` (re-validates, then writes **all-or-nothing in one transaction** [P6]).
+Permissions `hrm.employee.import` **and** `hrm.employee.create` (preview, commit and template all need both). Two steps over the same text: `previewEmployeeImport` (parses, validates, reports; writes nothing) and `commitEmployeeImport` (re-validates, then writes **all-or-nothing in one transaction** [P6]).
 
 - Limits: 1 MiB, 1000 data rows, UTF-8 (BOM allowed; a replacement character is rejected), comma delimiter, one header row, every row must have the header's column count.
 - Header (case-insensitive, any order, columns may be omitted except the required ones):
@@ -157,17 +157,17 @@ Audit actions: `department.created/updated/deleted`, `designation.created/update
 - **P1** HRM tables live in `src/modules/hrm/db/schema/*`; FKs to core tables are hand-written in a journaled migration.
 - **P2** `core` never queries `hrm`; `departmentIds`/`branchIds` come from a registered context enricher inside the permission-bundle transaction, cached with it.
 - **P3** One employee <-> at most one membership (partial unique index). Linking and inviting need `hrm.employee.update`, `core.user.manage` **and** `hrm.employee.sensitive.read` (a login linked to an employee reads that record's sensitive fields under `own` scope; invite also needs `core.user.invite`); unlinking needs the first two only; nobody can change the link on their **own** membership (`SELF_LINK_CHANGE`).
-- **P4** Exit does not auto-disable the login; it does drop the login's department/branch scope (the enricher returns `{}` for exited employees).
+- **P4** Exit does not auto-disable the login; it drops only the login's department/branch scope (the enricher returns `{}` for exited employees). **ALL-scope grants (for example an exited `hr_officer` or `payroll_manager`) survive the exit until the login is disabled in Users**, and so does `own` scope on their own record. The exit panel says so; risk S27 records it and the owner decision (suspend at exit, or require a keep-login confirmation) is open.
 - **P5** Rehire = new record; no reinstate; exited records are read-only except documents.
 - **P6** Import is all-or-nothing and atomic; no bank details; create-missing is opt-in.
 - **P7** Documents are PDF/image only (OOXML magic-byte validation is unreliable).
 - **P8** No hard delete of employees; departments/designations deletable only when unused.
-- Standing rulings made during execution: employees advisory lock before departments lock; manager chain depth 20 (`MANAGER_DEPTH`); import needs `hrm.employee.sensitive.read` for NIC/DOB and `hrm.department.manage` / `hrm.designation.manage` for create-missing; exports sanitise `= + - @` cells; plan limit is a `ConflictError` on commit; email uniqueness is import-only; hidden-from-employee documents at non-`all` scope for one's own record; exit clears department heads and cancels other open cases; `LAST_DAY_IN_FUTURE`; photo/document byte limits and serving headers as in section 7; storage dir must be absolute and persistent in production.
+- Standing rulings made during execution: employees advisory lock before departments lock; manager chain depth 20 (`MANAGER_DEPTH`); import needs both `hrm.employee.import` and `hrm.employee.create`, plus `hrm.employee.sensitive.read` for NIC/DOB and `hrm.department.manage` / `hrm.designation.manage` for create-missing; exports sanitise `= + - @` cells; plan limit is a `ConflictError` on commit; email uniqueness is enforced on import and on manual create/update; hidden-from-employee documents at non-`all` scope for one's own record; exit clears department heads and cancels other open cases; `LAST_DAY_IN_FUTURE`; photo/document byte limits and serving headers as in section 7; storage dir must be absolute and persistent in production (enforced by env validation when `NODE_ENV=production`).
 
 ## 13. Known limitations
 
 - No antivirus on uploads; local-disk storage is single-node and its durability/backup is the operator's job.
-- Exited employees keep a working login until an admin disables it (P4).
+- Exited employees keep a working login, with all-scope grants intact, until an admin disables it (P4, risk S27).
 - Employees created before email uniqueness was enforced may still share an email; only a changed email is re-checked.
 - The enricher/permission cache is per process with a 60 s TTL: a department-head change reaches other instances after the TTL.
 - Direct reports of an exiting manager are not reassigned automatically.

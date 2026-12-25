@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { newId } from "@/lib/ids";
-import { auditLogs, membershipRoles, memberships, outboxEvents, rolePermissions, roles } from "@/modules/core/db/schema";
+import { auditLogs, invitations, membershipRoles, memberships, outboxEvents, rolePermissions, roles } from "@/modules/core/db/schema";
 import { defaultContextCache } from "@/modules/core/tenancy/contextCache";
 import { seedCatalogs } from "@/modules/core/tenancy/seed";
 import { departments, employees, lifecycleCases } from "@/modules/hrm/db/schema";
-import { createEmployee, listEmploymentHistory, updateEmployee } from "@/modules/hrm/service/employees";
+import { addEmergencyContact, createEmployee, listEmploymentHistory, updateEmployee } from "@/modules/hrm/service/employees";
 import {
   cancelLifecycleCase,
   completeLifecycleCase,
@@ -16,8 +16,11 @@ import {
   toggleChecklistItem,
 } from "@/modules/hrm/service/lifecycle";
 import { updateDepartment } from "@/modules/hrm/service/departments";
+import { createMemoryMailer } from "@/modules/core/auth/mailer";
+import { flushPendingMail } from "@/modules/core/auth/mailDispatch";
+import { acceptInvitation, inviteUser } from "@/modules/core/users/service/invitations";
 import { ctxFor } from "./helpers/ctx";
-import { mkUser, provision } from "./helpers/membersFixture";
+import { mkUser, provision, roleIdByKey } from "./helpers/membersFixture";
 import { ctxWithHrm, mkDepartment, mkEmployee } from "./helpers/hrmFixtures";
 import { asTenant, createTestDatabase, rejection, type TestDatabase } from "./helpers/db";
 
@@ -290,6 +293,66 @@ describe("hrm lifecycle service", () => {
     expect(rows).toHaveLength(1);
   });
 
+
+  it("exit note: the case reason is never copied to history; only lifecycle readers see exit notes", async () => {
+    const tenantId = await newTenant();
+    const hr = await ctxWithHrm(t, tenantId, ALL);
+    const dept = await mkDepartment(t, tenantId);
+    const id = await emp(tenantId, { departmentId: dept });
+    const c = await startLifecycleCase(hr, id, resign({ reason: "Harassment complaint" }), t.appDb);
+    await completeLifecycleCase(hr, c.id, { note: "Handover done" }, t.appDb);
+    const manager = await ctxWithHrm(t, tenantId, { "hrm.employee.read": "department" }, { departmentIds: [dept] });
+    const hrHist = await listEmploymentHistory(hr, id, t.appDb);
+    expect(hrHist.find((h) => h.changeType === "exit")?.note).toBe("Handover done");
+    const mgrHist = await listEmploymentHistory(manager, id, t.appDb);
+    expect(mgrHist.find((h) => h.changeType === "exit")).toMatchObject({ note: null });
+    expect(JSON.stringify(mgrHist)).not.toContain("Handover done");
+    // reason alone (no completion note) never lands in history, even for HR
+    const id2 = await emp(tenantId);
+    const c2 = await startLifecycleCase(hr, id2, resign({ reason: "Harassment complaint" }), t.appDb);
+    await completeLifecycleCase(hr, c2.id, {}, t.appDb);
+    expect((await listEmploymentHistory(hr, id2, t.appDb)).find((h) => h.changeType === "exit")?.note).toBeNull();
+    expect(JSON.stringify(await listEmploymentHistory(hr, id2, t.appDb))).not.toContain("Harassment");
+  });
+
+  it("exit detaches the employee from still-pending invitations; accepting then creates an unlinked login", async () => {
+    const p = await provision(t);
+    const hr = await ctxWithHrm(t, p.tenantId, ALL);
+    const id = await emp(p.tenantId);
+    const mailer = createMemoryMailer();
+    await inviteUser(p.ownerCtx, mailer, { email: "leaver@example.com", roleIds: [await roleIdByKey(t, p.tenantId, "employee")], employeeId: id }, t.appDb);
+    await flushPendingMail();
+    const token = new URL(/https?:\/\/\S+/.exec(mailer.outbox[mailer.outbox.length - 1]!.text)![0]).searchParams.get("token")!;
+    const c = await startLifecycleCase(hr, id, resign(), t.appDb);
+    await completeLifecycleCase(hr, c.id, {}, t.appDb);
+    const inv = await asTenant(t.migratorDb, p.tenantId, (tx) => tx.select().from(invitations));
+    expect(inv).toHaveLength(1);
+    expect(inv[0]!.employeeId).toBeNull();
+    expect(inv[0]!.acceptedAt).toBeNull();
+    expect((await audits(p.tenantId, "employee.exited"))[0]!.after).toMatchObject({ invitationsDetached: 1 });
+    expect((await acceptInvitation(t.appDb, { token, name: "Leaver", password: "purple monkey dishwasher" })).ok).toBe(true);
+    const linked = await asTenant(t.migratorDb, p.tenantId, (tx) => tx.select().from(memberships).where(eq(memberships.employeeId, id)));
+    expect(linked).toHaveLength(0);
+  });
+
+  it("an emergency-contact add racing the exit never leaves a contact on an exited employee", async () => {
+    const tenantId = await newTenant();
+    const ctx = await ctxWithHrm(t, tenantId, [...ALL, "hrm.employee.update"]);
+    for (let i = 0; i < 4; i++) {
+      const id = await emp(tenantId);
+      const c = await startLifecycleCase(ctx, id, resign(), t.appDb);
+      const [a, b] = await Promise.allSettled([
+        addEmergencyContact(ctx, id, { name: "Kin", relationship: "Sibling", phone: "0771234567" }, t.appDb),
+        completeLifecycleCase(ctx, c.id, {}, t.appDb),
+      ]);
+      expect(b.status).toBe("fulfilled");
+      const n = (await asTenant(t.migratorDb, tenantId, (tx) => tx.execute(sql`select count(*)::int as n from employee_emergency_contacts where employee_id = ${id}`))).rows[0] as { n: number };
+      // Either the contact went in before the exit (add fulfilled) or it was refused: never added after.
+      expect(n.n).toBe(a.status === "fulfilled" ? 1 : 0);
+      if (a.status === "rejected") expect(a.reason).toBeInstanceOf(ConflictError);
+    }
+  });
+
   /** Tenant-timezone (Asia/Colombo) date `days` from today; negative for the past. */
   const daysFromNow = (days: number) => new Date(Date.parse(`${today()}T00:00:00Z`) + days * 86400000).toISOString().slice(0, 10);
 
@@ -325,12 +388,12 @@ describe("hrm lifecycle service", () => {
     const cases = await listLifecycleCases(ctx, id, t.appDb);
     expect(cases.find((c) => c.id === onb.id)!.status).toBe("cancelled");
     expect(await audits(tenantId, "lifecycle.cancelled")).toHaveLength(1);
-    for (const p of [
-      toggleChecklistItem(ctx, onb.id, "contract_signed", true, t.appDb),
-      completeLifecycleCase(ctx, onb.id, {}, t.appDb),
-      cancelLifecycleCase(ctx, onb.id, t.appDb),
+    for (const run of [
+      () => toggleChecklistItem(ctx, onb.id, "contract_signed", true, t.appDb),
+      () => completeLifecycleCase(ctx, onb.id, {}, t.appDb),
+      () => cancelLifecycleCase(ctx, onb.id, t.appDb),
     ]) {
-      expect(((await rejection(p)) as ConflictError).code).toBe("EMPLOYEE_EXITED");
+      expect(((await rejection(run())) as ConflictError).code).toBe("EMPLOYEE_EXITED");
     }
   });
 

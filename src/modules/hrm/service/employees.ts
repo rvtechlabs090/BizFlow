@@ -33,7 +33,6 @@ import {
   linkedMembershipId,
   listEmergencyContacts,
   listEmployeeRows,
-  lockTenantKey,
   managerChainFrom,
   nextEmployeeNumber,
   nicTaken,
@@ -45,6 +44,7 @@ import {
   type EmployeeRow,
   type SummaryRow,
 } from "../repo/employeeRepo";
+import { lockTenantScope } from "../repo/lock";
 import { todayIn, validateDates } from "./dates";
 import { insertHistory, listHistoryRows, type ChangeType } from "../repo/historyRepo";
 import {
@@ -262,7 +262,7 @@ export async function createEmployee(ctx: RequestContext, input: unknown, db: Db
   return withTenant(
     ctx.tenantId,
     async (tx) => {
-      await lockTenantKey(tx, ctx.tenantId, "employees");
+      await lockTenantScope(tx, ctx.tenantId, "employees");
       validateDates(data, todayIn(await tenantTimezone(tx, ctx.tenantId)));
       await validateRefs(tx, ctx.tenantId, data);
       if (data.managerEmployeeId) await validateManager(tx, ctx.tenantId, data.managerEmployeeId);
@@ -361,7 +361,7 @@ export async function updateEmployee(
   const result = await withTenant(
     ctx.tenantId,
     async (tx) => {
-      await lockTenantKey(tx, ctx.tenantId, "employees");
+      await lockTenantScope(tx, ctx.tenantId, "employees");
       const before = await findEmployeeInScope(tx, ctx, UPDATE, id);
       if (!before) throw notFound();
       if (EXITED.includes(before.status)) throw new ConflictError("EMPLOYEE_EXITED", "This employee has left; the record is read-only");
@@ -446,7 +446,9 @@ export async function updateEmployee(
   return result;
 }
 
+/** Takes the employees lock first so a concurrent exit cannot interleave (employees -> photo order). */
 async function editableEmployee(tx: Tx, ctx: RequestContext, id: string): Promise<EmployeeRow> {
+  await lockTenantScope(tx, ctx.tenantId, "employees");
   const row = await findEmployeeInScope(tx, ctx, UPDATE, id);
   if (!row) throw notFound();
   if (EXITED.includes(row.status)) throw new ConflictError("EMPLOYEE_EXITED", "This employee has left; the record is read-only");
@@ -508,6 +510,8 @@ export async function removeEmergencyContact(
   );
 }
 
+const EXIT_NOTE_TYPES: readonly ChangeType[] = ["exit", "status"];
+
 /** Newest first. Needs `hrm.employee.read` on the employee's scope. */
 export async function listEmploymentHistory(
   ctx: RequestContext,
@@ -522,13 +526,15 @@ export async function listEmploymentHistory(
     async (tx) => {
       if (!(await findEmployeeInScope(tx, ctx, READ, employeeId))) throw notFound();
       const rows = await listHistoryRows(tx, employeeId);
+      // Exit/status notes can hold a resignation or termination reason: lifecycle readers only.
+      const showExitNotes = ctx.permissions.has("hrm.lifecycle.read");
       return rows.map((r) => ({
         id: r.id,
         effectiveOn: r.effectiveOn,
         changeType: r.changeType,
         from: r.from,
         to: r.to,
-        note: r.note,
+        note: showExitNotes || !EXIT_NOTE_TYPES.includes(r.changeType) ? r.note : null,
         createdAt: r.createdAt,
       }));
     },

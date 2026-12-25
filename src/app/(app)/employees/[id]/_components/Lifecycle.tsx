@@ -81,11 +81,11 @@ function OpenCase({ employeeId, c, canManage, linkedMembership }: { employeeId: 
         <div className="grid gap-3">
           {isExit && linkedMembership && (
             <p className="rounded-lg border px-3 py-2 text-sm" role="note">
-              This employee has a linked login. Completing the exit does not disable it; review access under{" "}
+              This employee has a linked login. Their login stays enabled with its current permissions until you disable it in{" "}
               <Link href="/settings/users" className="underline">
                 Users
               </Link>
-              .
+              . Completing the exit removes only their department and branch scope.
             </p>
           )}
           {c.type === "resignation" && (

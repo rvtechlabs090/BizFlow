@@ -157,11 +157,11 @@ export function EmployeeForm({
         <fieldset className="grid gap-4">
           <legend className="mb-2 text-base font-medium">Sensitive details</legend>
           <div className="grid gap-4 sm:grid-cols-2">
-            <FormField name="nic" label="NIC" autoComplete="off" maxLength={12} defaultValue={employee?.nic ?? ""} />
-            <FormField name="dob" label="Date of birth" type="date" defaultValue={employee?.dob ?? ""} />
+            <FormField name="nic" label="NIC" hint="If saving fails, re-enter this value." autoComplete="off" maxLength={12} defaultValue={employee?.nic ?? ""} />
+            <FormField name="dob" label="Date of birth" type="date" hint="If saving fails, re-enter this value." defaultValue={employee?.dob ?? ""} />
             <FormField name="bankName" label="Bank name" autoComplete="off" maxLength={120} defaultValue={employee?.bankName ?? ""} />
             <FormField name="bankBranch" label="Bank branch" autoComplete="off" maxLength={120} defaultValue={employee?.bankBranch ?? ""} />
-            <FormField name="bankAccountNo" label="Bank account number" autoComplete="off" maxLength={40} defaultValue={employee?.bankAccountNo ?? ""} />
+            <FormField name="bankAccountNo" label="Bank account number" hint="If saving fails, re-enter this value." autoComplete="off" maxLength={40} defaultValue={employee?.bankAccountNo ?? ""} />
           </div>
         </fieldset>
       )}

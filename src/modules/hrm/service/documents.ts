@@ -106,6 +106,7 @@ export async function setEmployeePhoto(ctx: RequestContext, employeeId: string, 
     ctx,
     { data: upload.data, originalName: upload.originalName, kind: "photo" },
     async (tx, file) => {
+      await lockTenantScope(tx, ctx.tenantId, "employees");
       await lockTenantScope(tx, ctx.tenantId, `photo:${employeeId}`);
       const emp = await findEmployeeInScope(tx, ctx, UPDATE, employeeId);
       if (!emp) throw employeeNotFound();
@@ -132,6 +133,7 @@ export async function removeEmployeePhoto(ctx: RequestContext, employeeId: strin
   const key = await withTenant(
     ctx.tenantId,
     async (tx) => {
+      await lockTenantScope(tx, ctx.tenantId, "employees");
       await lockTenantScope(tx, ctx.tenantId, `photo:${employeeId}`);
       const emp = await findEmployeeInScope(tx, ctx, UPDATE, employeeId);
       if (!emp) throw employeeNotFound();

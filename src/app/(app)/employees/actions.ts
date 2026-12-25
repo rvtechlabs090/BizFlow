@@ -47,6 +47,12 @@ const TEXT_KEYS = [
 ] as const;
 const MAX_LEN: Record<string, number> = { address: 500, email: 254, bankName: 120, bankBranch: 120, bankAccountNo: 40 };
 
+/** Values echoed back after a failed submit: never the NIC, date of birth or bank account number. */
+const NOT_ECHOED = ["nic", "dob", "bankAccountNo"];
+function echoable(values: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(values).filter(([k]) => !NOT_ECHOED.includes(k)));
+}
+
 function readEmployeeForm(fd: FormData) {
   const values: Record<string, string> = {};
   for (const k of TEXT_KEYS) values[k] = formString(fd, k, MAX_LEN[k] ?? 100).trim();
@@ -74,7 +80,7 @@ export async function createEmployeeAction(_prev: FormState, fd: FormData): Prom
       const e = await createEmployee(ctx, createInput(values, employeeNo, ctx.permissions.has("hrm.employee.sensitive.read")));
       return { id: e.id };
     },
-    { values, message: "Employee created." },
+    { values: echoable(values), message: "Employee created." },
   );
   if (r.ok && r.data) {
     revalidatePath("/employees");
@@ -101,7 +107,7 @@ export async function updateEmployeeAction(_prev: FormState, fd: FormData): Prom
         effectiveOn ? { effectiveOn } : {},
       );
     },
-    { values, message: "Employee updated." },
+    { values: echoable(values), message: "Employee updated." },
   );
   if (r.ok) {
     revalidatePath("/employees");
