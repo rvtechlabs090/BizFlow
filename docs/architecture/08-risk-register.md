@@ -21,6 +21,12 @@ Status: **Draft for review** · L = likelihood, I = impact (H/M/L). Owner is the
 | S13 | Backups unencrypted or untested | M | H | Encrypted off-site; restore drill each month; documented RTO/RPO | Drill records |
 | S14 | Insider threat (developer or admin DB access) | L | H | Field-level encryption for NIC/bank; no prod DB access from laptops; audit of admin actions | Access review |
 | S15 | Denial of service on modest server | M | M | Proxy rate limits, pagination caps, export queue with limits, timeouts | Load test |
+| S16 | Pending-registration takeover: re-registering an email whose account is still unverified replaces its password hash (victim can re-register the same way) | M | M | **Accepted (Phase 1 ruling).** Verified accounts are never modified; old verify tokens and sessions are invalidated; 5/h/email and 10/h/IP throttles. Revisit with CAPTCHA or email-first verification before public launch | Registration tests |
+| S17 | Per-process authorization cache: a role/module change on one instance is seen by others only after the 60 s TTL; FIFO eviction | L | M | **Accepted.** Single Node server in Phase 1; membership/tenant status and sessions are read fresh every request; replace with shared invalidation (or drop the cache) before scaling out | Cache tests |
+| S18 | Detached mail is not durable (crash or serverless freeze drops verify/reset/invite mail) | M | L | **Accepted.** Single long-lived server; users can re-request. Move to the outbox/queue in a later phase | Mail failure tests |
+| S19 | `bizos_app` retains INSERT on `platform_admins` (needed for first-admin creation); compromised app connection could add a platform admin | L | H | UPDATE/DELETE/TRUNCATE revoked; platform actions audited; later: run the creation CLI as the migrator and revoke INSERT | Grants checked in integration tests |
+| S20 | Owner-touch rule protects only the literal Owner role: `core.user.manage` holders can disable other non-Owner admins | L | M | **Accepted.** Subset rule on grants, no self role change, last Owner protected, all changes audited; consider role ranks later | Role-boundary tests |
+| S21 | Plan limits read the latest subscription without checking its status (`findCurrentPlan`) | L | L | Status gating at request level (`SUBSCRIPTION_INACTIVE`); revisit with the Phase 7 subscription lifecycle | Context tests |
 
 ## B. Payroll correctness and integrity
 
@@ -52,6 +58,10 @@ Status: **Draft for review** · L = likelihood, I = impact (H/M/L). Owner is the
 | B5 | Plan limits bypassed | M | L | Limits enforced in services, not UI |
 | B6 | Key-person risk (solo maintainer) | M | M | Documentation as definition of done; simple stack |
 | B7 | Customer data lock-in disputes | L | M | Self-service export; documented retention |
+
+## C2. Phase 1 deferred hardening
+
+Tracked in `docs/modules/core.md` section 11: definer policies to a NOLOGIN role (required before any view or third SECURITY DEFINER function), `bizos_app` INSERT on `platform_admins`, unaudited platform admin creation, `USER_NOT_INVITABLE` account disclosure, staff session lengths, money as `number` (switch to decimal before payroll), unpruned `rate_limits`/`sessions`.
 
 ## D. Top five to address first
 

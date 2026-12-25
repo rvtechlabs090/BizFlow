@@ -1,0 +1,113 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: bizos
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://bizos_app:bizos_app@localhost:5433/bizos
+      DATABASE_MIGRATOR_URL: postgres://bizos_migrator:bizos_migrator@localhost:5433/bizos
+      DATABASE_ADMIN_URL: postgres://postgres:postgres@localhost:5433/postgres
+      APP_URL: http://localhost:3000
+      SESSION_PEPPER: ci-session-pepper-ci-session-pepper-00
+      DATA_ENCRYPTION_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+      SMTP_URL: smtp://localhost:1025
+      MAIL_FROM: BizOS <no-reply@bizos.local>
+      NODE_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run depcheck
+      - run: npm run test
+      - name: Build
+        run: npm run build
+        env:
+          NODE_ENV: production
+      - name: Create database roles
+        run: >
+          psql "postgres://postgres:postgres@localhost:5433/bizos" -v ON_ERROR_STOP=1
+          -v migrator_password=bizos_migrator -v app_password=bizos_app -v db_name=bizos_ci
+          -f docker/roles.sql
+      - name: Integration tests
+        run: npm run test:integration --if-present
+      - name: Migrate and check RLS coverage
+        env:
+          DATABASE_URL: postgres://bizos_app:bizos_app@localhost:5433/bizos_ci
+          DATABASE_MIGRATOR_URL: postgres://bizos_migrator:bizos_migrator@localhost:5433/bizos_ci
+        run: npm run db:migrate && npm run db:rls-check
+
+  e2e:
+    runs-on: ubuntu-latest
+    needs: check
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: bizos
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      mailpit:
+        image: axllent/mailpit:latest
+        ports:
+          - 1025:1025
+          - 8025:8025
+    env:
+      DATABASE_URL: postgres://bizos_app:bizos_app@localhost:5433/bizos
+      DATABASE_MIGRATOR_URL: postgres://bizos_migrator:bizos_migrator@localhost:5433/bizos
+      DATABASE_ADMIN_URL: postgres://postgres:postgres@localhost:5433/postgres
+      APP_URL: http://localhost:3000
+      SESSION_PEPPER: ci-session-pepper-ci-session-pepper-00
+      DATA_ENCRYPTION_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+      SMTP_URL: smtp://localhost:1025
+      MAIL_FROM: BizOS <no-reply@bizos.local>
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Create database roles
+        run: >
+          psql "postgres://postgres:postgres@localhost:5433/bizos" -v ON_ERROR_STOP=1
+          -v migrator_password=bizos_migrator -v app_password=bizos_app -v db_name=bizos_ci
+          -f docker/roles.sql
+      - name: Install Playwright browser
+        run: npx playwright install --with-deps chromium
+      - name: End-to-end tests
+        run: npm run test:e2e
