@@ -109,15 +109,20 @@ export default async function EmployeePage({ params }: { params: Promise<{ id: s
       // Login access (Task 10): hide the section (never 404 the page) when scope or core permissions do not allow it.
       let login: EmployeeLoginState | null = null;
       let inviteRoles: { id: string; name: string; description: string | null }[] | null = null;
-      if (canUpdate && ctx.permissions.has("core.user.manage")) {
+      const canManageLogins = ctx.permissions.has("core.user.manage");
+      const canLink = canManageLogins && ctx.permissions.has("hrm.employee.sensitive.read");
+      if (canUpdate) {
         try {
           login = await getEmployeeLoginState(ctx, id);
-          if (!login.linked && !exited && ctx.permissions.has("core.user.invite")) {
-            inviteRoles = (await listRoles(ctx)).map((r) => ({ id: r.id, name: r.name, description: r.description }));
-          }
         } catch (err) {
           if (!(err instanceof NotFoundError) && !(err instanceof ForbiddenError)) throw err;
-          login = null;
+        }
+        if (login && !login.linked && !exited && canLink && ctx.permissions.has("core.user.invite")) {
+          try {
+            inviteRoles = (await listRoles(ctx)).map((r) => ({ id: r.id, name: r.name, description: r.description }));
+          } catch (err) {
+            if (!(err instanceof ForbiddenError)) throw err;
+          }
         }
       }
       const initials = `${e.firstName.charAt(0)}${e.lastName.charAt(0)}`.toUpperCase();
@@ -222,6 +227,8 @@ export default async function EmployeePage({ params }: { params: Promise<{ id: s
                 linked={login.linked}
                 linkable={ctx.permissions.has("core.user.read") ? login.linkable : null}
                 roles={inviteRoles}
+                canUnlink={canManageLogins}
+                canLink={canLink}
               />
             </Section>
           )}

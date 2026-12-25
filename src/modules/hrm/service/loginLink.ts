@@ -6,7 +6,6 @@ import {
   getAppDb,
   getMailer,
   inviteUser,
-  recordAudit,
   setMembershipEmployee,
   withTenant,
   type Db,
@@ -14,15 +13,17 @@ import {
   type RequestContext,
   type Tx,
 } from "@/modules/core";
-import { findEmployeeInScope, lockTenantKey, type EmployeeRow } from "../repo/employeeRepo";
+import { findEmployeeInScope, type EmployeeRow } from "../repo/employeeRepo";
 import { findLinkedLogin, findMembershipEmployee, listLinkableMemberships } from "../repo/loginRepo";
 
 const UPDATE = "hrm.employee.update";
+const SENSITIVE = "hrm.employee.sensitive.read";
 const EXITED = ["resigned", "terminated", "retired"];
 const LINKABLE_LIMIT = 200;
 
 export type EmployeeLoginState = {
-  linked: { membershipId: string; email: string; status: string } | null;
+  /** `email` is null unless the caller holds `core.user.read`. */
+  linked: { membershipId: string; email: string | null; status: string } | null;
   linkable: { membershipId: string; email: string; name: string }[];
 };
 
@@ -47,13 +48,21 @@ function assertNotExited(row: EmployeeRow): void {
   if (EXITED.includes(row.status)) throw new ConflictError("EMPLOYEE_EXITED", "This employee has left");
 }
 
+/*
+ * Concurrency and audit (ruling): each function does its checks in ONE short tenant transaction and
+ * holds no lock afterwards, then calls core on `db` (core's own transaction). Races are closed by the
+ * partial unique index (core maps 23505 to EMPLOYEE_ALREADY_LINKED) and core's SELF/ALREADY checks.
+ * Audit comes from core (`membership.employee_linked|unlinked`, `invitation.sent`), which is atomic
+ * with the change; a duplicate hrm row could not be, so none is written.
+ */
+
 /**
  * Links a login (membership) to an employee. Needs `hrm.employee.update` on the employee (scoped; 404
- * outside it) AND `core.user.manage`. Exited employees cannot be linked. A member can never change
- * the link on their own membership (SELF_LINK_CHANGE); one employee has at most one login
- * (EMPLOYEE_ALREADY_LINKED); a login already linked to another employee must be unlinked first
- * (LOGIN_ALREADY_LINKED). Serialises with create/exit through the tenant `employees` lock.
- * Audit (ids only): `employee.login_linked`, plus core's `membership.employee_linked`.
+ * outside it), `hrm.employee.sensitive.read` (a linked login gets own-scope access to the record,
+ * sensitive fields included) AND `core.user.manage`. Exited employees and non-active logins cannot be
+ * linked. A member can never change the link on their own membership (SELF_LINK_CHANGE); one employee
+ * has at most one login (EMPLOYEE_ALREADY_LINKED); a login already linked to another employee must be
+ * unlinked first (LOGIN_ALREADY_LINKED).
  */
 export async function linkEmployeeLogin(
   ctx: RequestContext,
@@ -63,15 +72,15 @@ export async function linkEmployeeLogin(
 ): Promise<void> {
   assertModule(ctx, "hrm");
   assertPermission(ctx, UPDATE);
+  assertPermission(ctx, SENSITIVE);
   assertPermission(ctx, "core.user.manage");
   const eid = asId(employeeId);
   const mid = z.uuid().safeParse(membershipId);
   if (!mid.success) throw new NotFoundError("Member not found");
   const targetId = mid.data.toLowerCase();
-  await withTenant(
+  const already = await withTenant(
     ctx.tenantId,
     async (tx) => {
-      await lockTenantKey(tx, ctx.tenantId, "employees");
       const emp = await editableEmployee(tx, ctx, eid);
       assertNotExited(emp);
       if (targetId === ctx.membershipId.toLowerCase()) {
@@ -79,58 +88,45 @@ export async function linkEmployeeLogin(
       }
       const m = await findMembershipEmployee(tx, ctx.tenantId, targetId);
       if (!m) throw new NotFoundError("Member not found");
-      if (m.employeeId === eid) return; // already linked to this employee: nothing to do
+      if (m.employeeId === eid) return true;
       if (await findLinkedLogin(tx, ctx.tenantId, eid)) {
         throw new ConflictError("EMPLOYEE_ALREADY_LINKED", "That employee is already linked to a login");
       }
       if (m.employeeId) throw new ConflictError("LOGIN_ALREADY_LINKED", "That login is already linked to another employee");
-      // Core commits in its own transaction while we hold the employees lock.
-      await setMembershipEmployee(ctx, targetId, eid, db);
-      await recordAudit(tx, ctx, {
-        action: "employee.login_linked",
-        entityType: "employee",
-        entityId: eid,
-        after: { employeeId: eid, membershipId: targetId },
-      });
+      if (m.status !== "active") throw new ConflictError("LOGIN_NOT_ACTIVE", "That login is not active");
+      return false;
     },
     db,
   );
+  if (already) return;
+  await setMembershipEmployee(ctx, targetId, eid, db);
 }
 
 /**
- * Removes the login link of an employee (no-op when none). Same permissions and lock as linking;
- * unlike linking it IS allowed for an exited employee, so HR can detach a leaver's login.
- * Audit (ids only): `employee.login_unlinked`.
+ * Removes the login link of an employee (no-op when none). Needs `hrm.employee.update` (scoped) and
+ * `core.user.manage`. Unlike linking it IS allowed for an exited employee, so HR can detach a leaver.
  */
 export async function unlinkEmployeeLogin(ctx: RequestContext, employeeId: string, db: Db = getAppDb()): Promise<void> {
   assertModule(ctx, "hrm");
   assertPermission(ctx, UPDATE);
   assertPermission(ctx, "core.user.manage");
   const eid = asId(employeeId);
-  await withTenant(
+  const login = await withTenant(
     ctx.tenantId,
     async (tx) => {
-      await lockTenantKey(tx, ctx.tenantId, "employees");
       await editableEmployee(tx, ctx, eid);
-      const login = await findLinkedLogin(tx, ctx.tenantId, eid);
-      if (!login) return;
-      await setMembershipEmployee(ctx, login.membershipId, null, db);
-      await recordAudit(tx, ctx, {
-        action: "employee.login_unlinked",
-        entityType: "employee",
-        entityId: eid,
-        before: { employeeId: eid, membershipId: login.membershipId },
-      });
+      return findLinkedLogin(tx, ctx.tenantId, eid);
     },
     db,
   );
+  if (!login) return;
+  await setMembershipEmployee(ctx, login.membershipId, null, db);
 }
 
 /**
  * Invites an email to the business with the new membership linked to this employee on accept.
- * Needs `hrm.employee.update` on the employee, `core.user.invite` and `core.user.manage`. Exited or
- * already-linked employees are rejected. The invitation email is audited by core only; the hrm
- * audit row (`employee.login_invited`) holds ids.
+ * Needs `hrm.employee.update` (scoped), `hrm.employee.sensitive.read`, `core.user.invite` and
+ * `core.user.manage`. Exited or already-linked employees are rejected.
  */
 export async function inviteEmployeeLogin(
   ctx: RequestContext,
@@ -141,38 +137,28 @@ export async function inviteEmployeeLogin(
 ): Promise<void> {
   assertModule(ctx, "hrm");
   assertPermission(ctx, UPDATE);
+  assertPermission(ctx, SENSITIVE);
   assertPermission(ctx, "core.user.invite");
   assertPermission(ctx, "core.user.manage");
   const eid = asId(employeeId);
   await withTenant(
     ctx.tenantId,
     async (tx) => {
-      await lockTenantKey(tx, ctx.tenantId, "employees");
       const emp = await editableEmployee(tx, ctx, eid);
       assertNotExited(emp);
       if (await findLinkedLogin(tx, ctx.tenantId, eid)) {
         throw new ConflictError("EMPLOYEE_ALREADY_LINKED", "That employee is already linked to a login");
       }
-      const { invitationId } = await inviteUser(
-        ctx,
-        mailer,
-        { email: input?.email, roleIds: input?.roleIds, employeeId: eid },
-        db,
-      );
-      await recordAudit(tx, ctx, {
-        action: "employee.login_invited",
-        entityType: "employee",
-        entityId: eid,
-        after: { employeeId: eid, invitationId },
-      });
     },
     db,
   );
+  await inviteUser(ctx, mailer, { email: input?.email, roleIds: input?.roleIds, employeeId: eid }, db);
 }
 
 /**
  * The employee's login link and, for holders of `core.user.read` at scope `all`, the active logins
- * that could be linked (id, email, name only). Needs `hrm.employee.update` on the employee.
+ * that could be linked (id, email, name only). The linked login's email is shown only to holders of
+ * `core.user.read`. Needs `hrm.employee.update` on the employee.
  */
 export async function getEmployeeLoginState(
   ctx: RequestContext,
@@ -182,14 +168,16 @@ export async function getEmployeeLoginState(
   assertModule(ctx, "hrm");
   assertPermission(ctx, UPDATE);
   const eid = asId(employeeId);
+  const canRead = ctx.permissions.has("core.user.read");
   const canListLogins = ctx.permissions.get("core.user.read") === "all";
   return withTenant(
     ctx.tenantId,
     async (tx) => {
       await editableEmployee(tx, ctx, eid);
-      const linked = (await findLinkedLogin(tx, ctx.tenantId, eid)) ?? null;
+      const found = await findLinkedLogin(tx, ctx.tenantId, eid);
+      const linked = found ? { ...found, email: canRead ? found.email : null } : null;
       const linkable =
-        canListLogins && !linked ? await listLinkableMemberships(tx, ctx.tenantId, ctx.membershipId, LINKABLE_LIMIT) : [];
+        canListLogins && !found ? await listLinkableMemberships(tx, ctx.tenantId, ctx.membershipId, LINKABLE_LIMIT) : [];
       return { linked, linkable };
     },
     db,

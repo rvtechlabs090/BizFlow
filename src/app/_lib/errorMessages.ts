@@ -33,6 +33,7 @@ const MESSAGES: Readonly<Record<string, string>> = {
   EMPLOYEE_ALREADY_LINKED: "This employee is already linked to a login. Unlink it first.",
   LOGIN_ALREADY_LINKED: "That login is already linked to another employee. Unlink it there first.",
   MANAGER_CYCLE: "That manager choice would create a reporting loop or a chain that is too long.",
+  LOGIN_NOT_ACTIVE: "That login is not active, so it cannot be linked.",
 };
 
 export function friendlyMessage(code: string | undefined): string | undefined {

@@ -11,35 +11,41 @@ import { humanize } from "../../_components/helpers";
 export type LoginAccessProps = {
   employeeId: string;
   exited: boolean;
-  linked: { membershipId: string; email: string; status: string } | null;
+  linked: { membershipId: string; email: string | null; status: string } | null;
   /** null when the viewer may not list logins */
   linkable: { membershipId: string; email: string; name: string }[] | null;
   /** null when the viewer may not invite */
   roles: { id: string; name: string; description?: string | null }[] | null;
+  /** needs core.user.manage */
+  canUnlink: boolean;
+  /** needs core.user.manage and hrm.employee.sensitive.read */
+  canLink: boolean;
 };
 
-export function LoginAccess({ employeeId, exited, linked, linkable, roles }: LoginAccessProps) {
+export function LoginAccess({ employeeId, exited, linked, linkable, roles, canUnlink, canLink }: LoginAccessProps) {
   if (linked) {
     return (
       <div className="grid gap-3">
         <p className="flex flex-wrap items-center gap-2 text-sm">
-          <span>Linked login:</span>
-          <strong>{linked.email}</strong>
+          <span>{linked.email ? "Linked login:" : "A login is linked to this employee."}</span>
+          {linked.email && <strong>{linked.email}</strong>}
           <Badge variant={linked.status === "active" ? "default" : "outline"}>{humanize(linked.status)}</Badge>
         </p>
         <p className="text-sm text-muted-foreground">
           This person sees their own record when they sign in. Unlinking does not disable the login; manage that under Users.
         </p>
+        {canUnlink && (
         <div>
           <ConfirmDialog
             trigger={<Button variant="outline">Unlink login</Button>}
             title="Unlink this login?"
-            description={`${linked.email} will no longer be connected to this employee record and will lose self-service access to it.`}
+            description={`${linked.email ?? "This login"} will no longer be connected to this employee record and will lose self-service access to it.`}
             confirmLabel="Unlink"
             destructive
             onConfirm={() => unlinkEmployeeLoginAction(employeeId)}
           />
         </div>
+        )}
       </div>
     );
   }
@@ -49,7 +55,7 @@ export function LoginAccess({ employeeId, exited, linked, linkable, roles }: Log
   return (
     <div className="grid gap-4">
       <p className="text-sm text-muted-foreground">No login is linked to this employee.</p>
-      {linkable && (
+      {canLink && linkable && (
         <details className="rounded-xl border p-4">
           <summary className="cursor-pointer text-sm font-medium">Link an existing login</summary>
           {linkable.length === 0 ? (
@@ -81,7 +87,7 @@ export function LoginAccess({ employeeId, exited, linked, linkable, roles }: Log
           )}
         </details>
       )}
-      {roles && (
+      {canLink && roles && (
         <details className="rounded-xl border p-4">
           <summary className="cursor-pointer text-sm font-medium">Invite by email</summary>
           <ActionForm

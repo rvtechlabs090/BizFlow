@@ -9,7 +9,7 @@ import {
   confirmProbation,
   createEmployee,
   deleteDocument,
-    inviteEmployeeLogin,
+  inviteEmployeeLogin,
   linkEmployeeLogin,
   removeEmergencyContact,
   removeEmployeePhoto,

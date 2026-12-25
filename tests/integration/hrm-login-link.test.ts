@@ -48,7 +48,7 @@ describe("hrm employee login link", () => {
     return { p, admin, tenantId: p.tenantId };
   };
 
-  it("links and unlinks; audit rows hold ids only; ctx.employeeId follows through the real context path", async () => {
+  it("links and unlinks; ctx.employeeId follows through the real context path", async () => {
     const { admin, tenantId } = await setup();
     const m = await addMember(t, tenantId, ["employee"]);
     const emp = await mkEmployee(t, tenantId, { nic: "199012345678", dob: "1990-05-05" });
@@ -74,13 +74,8 @@ describe("hrm employee login link", () => {
     // unlinking again is a no-op
     await unlinkEmployeeLogin(admin, emp, t.appDb);
 
-    const rows = await hrmAudit(tenantId);
-    expect(rows.map((r) => r.action).sort()).toEqual(["employee.login_linked", "employee.login_unlinked"]);
-    for (const r of rows) {
-      const text = JSON.stringify([r.before, r.after]);
-      expect(text).not.toMatch(/@/);
-      expect(text).toContain(m.membershipId);
-    }
+    // audit comes from core only (atomic); hrm writes no duplicate rows
+    expect(await hrmAudit(tenantId)).toHaveLength(0);
     expect(await auditRows(t, tenantId, "membership.employee_linked")).toHaveLength(1);
     expect(await auditRows(t, tenantId, "membership.employee_unlinked")).toHaveLength(1);
   });
@@ -135,7 +130,7 @@ describe("hrm employee login link", () => {
     const m = await addMember(t, tenantId, ["employee"]);
     const mine = await mkEmployee(t, tenantId);
     const other = await mkEmployee(t, tenantId);
-    const scoped = await ctxWithHrm(t, tenantId, { [U]: "own", "core.user.manage": "all", "core.user.invite": "all", "core.user.read": "all" }, { employeeId: mine });
+    const scoped = await ctxWithHrm(t, tenantId, { [U]: "own", "hrm.employee.sensitive.read": "all", "core.user.manage": "all", "core.user.invite": "all", "core.user.read": "all" }, { employeeId: mine });
     expect(await rejection(linkEmployeeLogin(scoped, other, m.membershipId, t.appDb))).toBeInstanceOf(NotFoundError);
     expect(await rejection(unlinkEmployeeLogin(scoped, other, t.appDb))).toBeInstanceOf(NotFoundError);
     expect(await rejection(getEmployeeLoginState(scoped, other, t.appDb))).toBeInstanceOf(NotFoundError);
@@ -180,7 +175,7 @@ describe("hrm employee login link", () => {
     expect((twice as ConflictError).code).toBe("LOGIN_ALREADY_LINKED");
     expect(await employeeOf(tenantId, m1.membershipId)).toBe(e1);
     expect(await employeeOf(tenantId, m2.membershipId)).toBeNull();
-    expect(await hrmAudit(tenantId)).toHaveLength(1);
+    expect(await auditRows(t, tenantId, "membership.employee_linked")).toHaveLength(1);
   });
 
   it("exited employees cannot be linked or invited, but their login can be unlinked", async () => {
@@ -200,7 +195,7 @@ describe("hrm employee login link", () => {
     }
   });
 
-  it("invite with employeeId then accept links; invite for an already linked employee is refused; audit has no email", async () => {
+  it("invite with employeeId then accept links; invite for an already linked employee is refused", async () => {
     const { p, tenantId } = await setup();
     // a real Owner (acceptance re-checks the inviter's live grants), hrm enabled
     const admin = { ...p.ownerCtx, enabledModules: new Set(["core", "hrm"]) };
@@ -217,9 +212,8 @@ describe("hrm employee login link", () => {
 
     const again = await rejection(inviteEmployeeLogin(admin, emp, { email: "second@example.com", roleIds }, t.appDb, mailer));
     expect((again as ConflictError).code).toBe("EMPLOYEE_ALREADY_LINKED");
-    const rows = await hrmAudit(tenantId);
-    expect(rows.map((r) => r.action)).toEqual(["employee.login_invited"]);
-    expect(JSON.stringify([rows[0]!.before, rows[0]!.after])).not.toContain("@");
+    expect(await hrmAudit(tenantId)).toHaveLength(0);
+    expect(await auditRows(t, tenantId, "invitation.sent")).toHaveLength(1);
   });
 
   it("concurrent links of two logins to one employee: exactly one wins", async () => {
@@ -234,5 +228,35 @@ describe("hrm employee login link", () => {
     expect(res.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     const rejected = res.find((r) => r.status === "rejected") as PromiseRejectedResult;
     expect((rejected.reason as ConflictError).code).toBe("EMPLOYEE_ALREADY_LINKED");
+  });
+
+  it("link and invite also need hrm.employee.sensitive.read (unlink does not)", async () => {
+    const { tenantId } = await setup();
+    const m = await addMember(t, tenantId, ["employee"]);
+    const roleIds = [await roleIdByKey(t, tenantId, "employee")];
+    const emp = await mkEmployee(t, tenantId);
+    const base = ALL_CODES.filter((c) => c !== "hrm.employee.sensitive.read");
+    const clerk = await ctxWithHrm(t, tenantId, base);
+    expect(await rejection(linkEmployeeLogin(clerk, emp, m.membershipId, t.appDb))).toBeInstanceOf(ForbiddenError);
+    expect(await rejection(inviteEmployeeLogin(clerk, emp, { email: "c@example.com", roleIds }, t.appDb, createMemoryMailer()))).toBeInstanceOf(ForbiddenError);
+    expect(await employeeOf(tenantId, m.membershipId)).toBeNull();
+    const full = await ctxWithHrm(t, tenantId, ALL_CODES);
+    await linkEmployeeLogin(full, emp, m.membershipId, t.appDb);
+    await unlinkEmployeeLogin(clerk, emp, t.appDb);
+    expect(await employeeOf(tenantId, m.membershipId)).toBeNull();
+  });
+
+  it("the linked email is hidden without core.user.read; a non-active login cannot be linked", async () => {
+    const { admin, tenantId } = await setup();
+    const m = await addMember(t, tenantId, ["employee"]);
+    const off = await addMember(t, tenantId, ["employee"], "disabled");
+    const emp = await mkEmployee(t, tenantId);
+    const err = await rejection(linkEmployeeLogin(admin, emp, off.membershipId, t.appDb));
+    expect((err as ConflictError).code).toBe("LOGIN_NOT_ACTIVE");
+    await linkEmployeeLogin(admin, emp, m.membershipId, t.appDb);
+    const noRead = await ctxWithHrm(t, tenantId, [U]);
+    const s = await getEmployeeLoginState(noRead, emp, t.appDb);
+    expect(s.linked).toEqual({ membershipId: m.membershipId, email: null, status: "active" });
+    expect((await getEmployeeLoginState(admin, emp, t.appDb)).linked!.email).toContain("@");
   });
 });
