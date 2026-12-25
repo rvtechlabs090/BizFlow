@@ -67,7 +67,7 @@ export default async function DepartmentsPage() {
                     <TableCell>{d.code ?? "Not set"}</TableCell>
                     <TableCell>{d.parentId ? (nameOf.get(d.parentId) ?? "Unknown") : "None"}</TableCell>
                     <TableCell>{d.headName ?? "None"}</TableCell>
-                    <TableCell>{d.branchId ? (branchName.get(d.branchId) ?? "—") : "Any"}</TableCell>
+                    <TableCell>{d.branchId ? (branchName.get(d.branchId) ?? "â€”") : "Any"}</TableCell>
                     <TableCell className="text-right">{d.employeeCount}</TableCell>
                     {options && (
                       <TableCell className="text-right">
