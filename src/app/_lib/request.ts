@@ -1,6 +1,7 @@
 import "server-only";
 import { headers } from "next/headers";
 import { env } from "@/lib/env";
+import { trustedPathname } from "./loginRedirect";
 import { extractClientIp, sanitizeRequestId } from "./clientIp";
 
 export type RequestMeta = { ip: string; requestId: string; userAgent: string };
@@ -19,5 +20,6 @@ export async function getRequestMeta(): Promise<RequestMeta> {
 
 /** Path + query of the current request, as stamped by `proxy.ts` (never client-supplied). */
 export async function getRequestPath(): Promise<string | null> {
-  return (await headers()).get("x-pathname");
+  const h = await headers();
+  return trustedPathname((n) => h.get(n));
 }

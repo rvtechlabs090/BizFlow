@@ -58,6 +58,7 @@ export function MemberActions({
   selectedRoleIds,
   canManage,
   isSelf,
+  hideRoleEdit = false,
 }: {
   membershipId: string;
   name: string;
@@ -66,14 +67,18 @@ export function MemberActions({
   selectedRoleIds: string[];
   canManage: boolean;
   isSelf: boolean;
+  /** UI hint only (own row, or an Owner row viewed by a non-Owner); core stays authoritative. */
+  hideRoleEdit?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   if (!canManage) return null;
   return (
     <div className="flex justify-end gap-2">
-      <Button variant="outline" size="sm" onClick={() => setOpen(true)} aria-label={`Edit roles for ${name}`}>
-        Edit roles
-      </Button>
+      {!hideRoleEdit && (
+        <Button variant="outline" size="sm" onClick={() => setOpen(true)} aria-label={`Edit roles for ${name}`}>
+          Edit roles
+        </Button>
+      )}
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent>
           <DialogHeader>

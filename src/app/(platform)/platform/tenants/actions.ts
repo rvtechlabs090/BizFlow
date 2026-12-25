@@ -25,7 +25,7 @@ export async function setTenantStatusAction(_prev: FormState, fd: FormData): Pro
         getAppDb(),
         actor,
         tenantId,
-        status === "suspended" ? "suspended" : "active",
+        status as "active" | "suspended", // validated by the service (unknown values are rejected)
         reason,
       );
     },

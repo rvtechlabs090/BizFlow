@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildLoginUrl, buildSelectWorkspaceUrl } from "./loginRedirect";
+import { buildLoginUrl, trustedPathname, buildSelectWorkspaceUrl } from "./loginRedirect";
 
 describe("buildLoginUrl", () => {
   it("encodes a safe deep link into ?next", () => {
@@ -44,5 +44,13 @@ describe("buildSelectWorkspaceUrl", () => {
     expect(buildSelectWorkspaceUrl("//evil.com")).toBe("/select-workspace");
     expect(buildSelectWorkspaceUrl(null)).toBe("/select-workspace");
     expect(buildSelectWorkspaceUrl("/select-workspace")).toBe("/select-workspace");
+  });
+});
+
+describe("trustedPathname", () => {
+  const h = (o: Record<string, string>) => (n: string) => o[n] ?? null;
+  it("ignores x-pathname unless the proxy also set x-nonce", () => {
+    expect(trustedPathname(h({ "x-pathname": "/evil" }))).toBeNull();
+    expect(trustedPathname(h({ "x-pathname": "/a?b=1", "x-nonce": "abc" }))).toBe("/a?b=1");
   });
 });

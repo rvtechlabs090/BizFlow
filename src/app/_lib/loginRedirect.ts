@@ -21,3 +21,8 @@ export const buildLoginUrl = (raw: string | null | undefined): string => withNex
 /** `/select-workspace`, carrying the deep link to apply after a workspace is chosen. */
 export const buildSelectWorkspaceUrl = (raw: string | null | undefined): string =>
   withNext("/select-workspace", raw);
+
+/** `x-pathname` is only meaningful when `proxy.ts` ran (it also sets `x-nonce`); otherwise it is client-supplied. */
+export function trustedPathname(get: (name: string) => string | null): string | null {
+  return get("x-nonce") ? get("x-pathname") : null;
+}

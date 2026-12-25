@@ -8,6 +8,14 @@ describe("extractClientIp", () => {
     expect(extractClientIp("1.1.1.1, 203.0.113.9, 10.0.0.2", 2)).toBe("203.0.113.9");
   });
 
+  it("strips a trailing port from IPv4 and brackets from IPv6", () => {
+    expect(extractClientIp("1.2.3.4:5678", 1)).toBe("1.2.3.4");
+    expect(extractClientIp("9.9.9.9, 1.2.3.4:5678", 1)).toBe("1.2.3.4");
+    expect(extractClientIp("[::1]:80", 1)).toBe("::1");
+    expect(extractClientIp("[2001:db8::1]", 1)).toBe("2001:db8::1");
+    expect(extractClientIp("2001:db8::1", 1)).toBe("2001:db8::1");
+  });
+
   it("ignores a spoofed leading hop", () => {
     expect(extractClientIp("6.6.6.6, 198.51.100.7", 1)).toBe("198.51.100.7");
   });

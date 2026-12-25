@@ -28,6 +28,10 @@ export default async function UsersPage({
     let roles: RoleView[] = [];
     if (canInvite || canManage) roles = await listRoles(ctx);
     const roleOptions = roles.map((r) => ({ id: r.id, name: r.name, description: r.description }));
+    const ownerRoleId = roles.find((r) => r.key === "owner" && r.isSystem)?.id;
+    const holdsOwner = (m: { roles: { id: string }[] }) => !!ownerRoleId && m.roles.some((r) => r.id === ownerRoleId);
+    // Fails closed (button hidden) if the viewer's own row is not on this page.
+    const viewerIsOwner = rows.some((m) => m.membershipId === ctx.membershipId && holdsOwner(m));
     return (
       <section className="grid gap-4" aria-labelledby="users-heading">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -71,6 +75,7 @@ export default async function UsersPage({
                   selectedRoleIds={m.roles.map((r) => r.id)}
                   canManage={canManage}
                   isSelf={m.membershipId === ctx.membershipId}
+                  hideRoleEdit={m.membershipId === ctx.membershipId || (holdsOwner(m) && !viewerIsOwner)}
                 />
               ),
             },

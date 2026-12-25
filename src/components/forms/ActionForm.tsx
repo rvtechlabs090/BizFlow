@@ -57,10 +57,12 @@ export function ActionForm({
     (invalid ?? summaryRef.current)?.focus();
   }, [state]);
 
-  const succeeded = state?.ok === true;
+  const onSuccessRef = useRef(onSuccess);
   useEffect(() => {
-    if (succeeded) onSuccess?.();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    onSuccessRef.current = onSuccess;
+  });
+  useEffect(() => {
+    if (state?.ok === true) onSuccessRef.current?.();
   }, [state]);
 
   if (state?.ok && success) return <>{success}</>;
