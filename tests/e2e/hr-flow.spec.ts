@@ -13,8 +13,13 @@ const DESIGNATION = `Accountant ${run}`;
 const IMPORT_SALES = `Ivy Sales${run}`;
 const IMPORT_SUPPORT = `Ian Support${run}`;
 const IMPORT_NIC = "912345678V";
-const PAST = "2026-01-05";
-const LAST_DAY = "2026-06-30";
+/** Calendar date `days` from today in the business time zone (Asia/Colombo, the default). */
+function dateFromToday(days: number): string {
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Colombo" }).format(new Date());
+  return new Date(Date.parse(`${today}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+}
+const PAST = dateFromToday(-90);
+const LAST_DAY = dateFromToday(-30);
 
 // 1x1 PNG and a minimal PDF: only the magic bytes matter to the upload validator.
 const PNG = Buffer.from(
@@ -160,7 +165,7 @@ test("5. a file that is not really a PDF is rejected", async () => {
   await owner.getByLabel("Title", { exact: true }).fill("Not a pdf");
   await owner.getByLabel("File", { exact: true }).setInputFiles({ name: "evil.pdf", mimeType: "application/pdf", buffer: Buffer.from("MZ\x90\x00 not a pdf") });
   await owner.getByRole("button", { name: "Upload document" }).click();
-  await expect(owner.getByRole("alert").filter({ hasText: /.+/ }).first()).toBeVisible();
+  await expect(owner.getByText("Only PDF, PNG, JPEG and WebP files are allowed.").first()).toBeVisible();
   await expect(owner.getByRole("row", { name: /Not a pdf/ })).toHaveCount(0);
 });
 
@@ -216,7 +221,8 @@ test("8. owner invites Dana's login from her employee record", async () => {
   await owner.getByLabel("Email", { exact: true }).fill(DANA.email);
   await owner.getByRole("checkbox", { name: /Department Manager/ }).check();
   await owner.getByRole("button", { name: "Send invitation" }).click();
-  await expect(owner.getByRole("status").filter({ hasText: /.+/ }).first()).toBeVisible();
+  await expect(owner.getByRole("status").filter({ hasText: "Invitation sent." })).toBeVisible();
+  await expect(owner.getByRole("alert").filter({ hasText: /.+/ })).toHaveCount(0);
 });
 
 test("9. Dana accepts in a fresh context and signs in", async () => {

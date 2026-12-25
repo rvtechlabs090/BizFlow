@@ -24,11 +24,11 @@ export type BackfillReport = {
  * Adds the permission codes that start with `prefix` (default `hrm.`) which the role templates give
  * to a system role but EXISTING tenants' copies lack. Only roles whose key is a template key are
  * considered (custom roles are `custom_*` and are never touched); a code the role already holds, at
- * any scope, is left alone, so re-runs and tenant-edited roles are safe. Run with the migrator role.
+ * any scope, is left alone, so re-runs and tenant-edited roles are safe. `tenantIds` limits the run to those tenants. Run with the migrator role.
  */
 export async function backfillRolePermissions(
   db: Db,
-  opts: { dryRun?: boolean; prefix?: string } = {},
+  opts: { dryRun?: boolean; prefix?: string; tenantIds?: readonly string[] } = {},
 ): Promise<BackfillReport> {
   const prefix = opts.prefix ?? "hrm.";
   const dryRun = opts.dryRun ?? false;
@@ -36,7 +36,9 @@ export async function backfillRolePermissions(
     roleTemplates.map((t) => [t.key, t.permissions.filter((p) => p.code.startsWith(prefix))] as const),
   );
   const report: BackfillReport = { tenants: 0, grants: 0, rolesTouched: 0, byRole: {} };
+  const only = opts.tenantIds ? new Set(opts.tenantIds) : null;
   for (const tenantId of await listTenantIds(db)) {
+    if (only && !only.has(tenantId)) continue;
     report.tenants++;
     const added = await backfillTenantRoles(
       db,

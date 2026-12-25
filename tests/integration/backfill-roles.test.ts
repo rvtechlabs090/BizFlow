@@ -10,10 +10,11 @@ import { provisionWithOwner } from "./helpers/ctx";
 describe("backfill-role-permissions", () => {
   let t: TestDatabase;
   let tenantId: string;
+  let otherTenantId: string;
   let customRoleId: string;
 
-  const grants = (roleKey: string) =>
-    asTenant(t.migratorDb, tenantId, async (tx) => {
+  const grants = (roleKey: string, forTenant: string = tenantId) =>
+    asTenant(t.migratorDb, forTenant, async (tx) => {
       const rows = await tx
         .select({ code: rolePermissions.permissionCode, scope: rolePermissions.scope })
         .from(rolePermissions)
@@ -26,8 +27,12 @@ describe("backfill-role-permissions", () => {
     t = await createTestDatabase();
     await seedCatalogs(t.migratorDb);
     ({ tenantId } = await provisionWithOwner(t, "Backfill Co"));
+    ({ tenantId: otherTenantId } = await provisionWithOwner(t, "Backfill Other Co"));
     customRoleId = newId();
     // Simulate a tenant created before Phase 2A: strip every hrm grant from every role, add a custom role.
+    await asTenant(t.migratorDb, otherTenantId, (tx) =>
+      tx.delete(rolePermissions).where(like(rolePermissions.permissionCode, "hrm.%")),
+    );
     await asTenant(t.migratorDb, tenantId, async (tx) => {
       await tx.delete(rolePermissions).where(like(rolePermissions.permissionCode, "hrm.%"));
       await tx.insert(roles).values({ id: customRoleId, tenantId, key: "custom_x_abc123", name: "Custom X" });
@@ -43,21 +48,52 @@ describe("backfill-role-permissions", () => {
     await t?.drop();
   });
 
+  const TEMPLATE_KEYS = [
+    "owner",
+    "business_admin",
+    "hr_manager",
+    "hr_officer",
+    "department_manager",
+    "employee",
+    "payroll_manager",
+    "payroll_officer",
+  ];
+  const wanted = (key: string) =>
+    roleTemplates
+      .find((x) => x.key === key)!
+      .permissions.filter((p) => p.code.startsWith("hrm."))
+      .map((p) => ({ code: p.code, scope: p.scope }))
+      .sort((a, b) => a.code.localeCompare(b.code));
+
   it("dry run reports but changes nothing", async () => {
     const r = await backfillRolePermissions(t.migratorDb, { dryRun: true });
     expect(r.grants).toBeGreaterThan(0);
     expect(await grants("owner")).toEqual([]);
   });
 
+  it("a run limited to one tenant leaves the other untouched (dry run on one, real on the other)", async () => {
+    const dry = await backfillRolePermissions(t.migratorDb, { dryRun: true, tenantIds: [tenantId] });
+    expect(dry.tenants).toBe(1);
+    expect(dry.grants).toBeGreaterThan(0);
+    for (const key of TEMPLATE_KEYS) {
+      expect(await grants(key, tenantId), key).toEqual([]);
+      expect(await grants(key, otherTenantId), key).toEqual([]);
+    }
+    const real = await backfillRolePermissions(t.migratorDb, { tenantIds: [otherTenantId] });
+    expect(real.tenants).toBe(1);
+    for (const key of TEMPLATE_KEYS) {
+      expect(await grants(key, otherTenantId), key).toEqual(wanted(key));
+      expect(await grants(key, tenantId), key).toEqual([]);
+    }
+  });
+
   it("restores the template mapping on system roles, with the template scopes", async () => {
-    await backfillRolePermissions(t.migratorDb);
-    for (const key of ["owner", "business_admin", "hr_officer", "department_manager", "employee"]) {
-      const want = roleTemplates
-        .find((x) => x.key === key)!
-        .permissions.filter((p) => p.code.startsWith("hrm."))
-        .map((p) => ({ code: p.code, scope: p.scope }))
-        .sort((a, b) => a.code.localeCompare(b.code));
-      expect(await grants(key), key).toEqual(want);
+    const all = await backfillRolePermissions(t.migratorDb);
+    // the other tenant was already restored: only the first tenant's grants are added now
+    expect(all.tenants).toBe(2);
+    for (const key of TEMPLATE_KEYS) {
+      expect(await grants(key), key).toEqual(wanted(key));
+      expect(await grants(key, otherTenantId), key).toEqual(wanted(key));
     }
     const dm = await grants("department_manager");
     expect(dm.find((g) => g.code === "hrm.employee.read")?.scope).toBe("department");
