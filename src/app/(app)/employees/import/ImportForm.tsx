@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useId, useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -114,7 +115,7 @@ export function ImportForm() {
       <div role="status" aria-live="polite">
         {view.kind === "done" && (
           <p className="rounded-lg border border-primary/30 bg-primary/10 px-3 py-2 text-sm">
-            {view.message} <a className="underline" href="/employees">View employees</a>
+            {view.message} <Link className="underline" href="/employees">View employees</Link>
           </p>
         )}
       </div>
