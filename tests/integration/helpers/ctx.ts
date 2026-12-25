@@ -10,6 +10,8 @@ import {
 import type { RequestContext } from "@/modules/core/tenancy/context";
 import { ContextCache } from "@/modules/core/tenancy/contextCache";
 import type { ContextEnricher } from "@/modules/core/tenancy/contextEnrichers";
+import { registerContextEnricher } from "@/modules/core/tenancy/contextEnrichers";
+import { hrmContextEnricher } from "@/modules/hrm/service/contextEnricher";
 import { loadRequestContext } from "@/modules/core/tenancy/loadContext";
 import { provisionTenant } from "@/modules/core/tenancy/provisioning";
 import { asTenant, type TestDatabase } from "./db";
@@ -48,6 +50,7 @@ export async function ctxFor(
   cache: ContextCache = new ContextCache(),
   enrichers?: readonly ContextEnricher[],
 ): Promise<RequestContext> {
+  if (!enrichers) registerContextEnricher(hrmContextEnricher); // real enrichment path, idempotent by name
   const { token } = await createSession(t.appDb, {
     userId,
     tenantId,

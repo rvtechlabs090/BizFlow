@@ -31,3 +31,7 @@ export {
 } from "./service/employees";
 export { nextEmployeeNumber } from "./repo/employeeRepo";
 // --- end Employees ---
+
+// --- Context enricher (Phase 2A Task 6) ---
+export { hrmContextEnricher } from "./service/contextEnricher";
+// --- end Context enricher ---

@@ -3,6 +3,7 @@ import { cache } from "react";
 import { redirect } from "next/navigation";
 import { ForbiddenError, UnauthenticatedError } from "@/lib/errors";
 import { getAppDb, getSessionInfo, loadRequestContext, type RequestContext } from "@/modules/core";
+import "./bootstrap";
 import { buildLoginUrl, buildSelectWorkspaceUrl } from "./loginRedirect";
 import { getRequestMeta, getRequestPath } from "./request";
 import { getSessionToken } from "./session";
