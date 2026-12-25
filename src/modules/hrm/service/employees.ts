@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
 import { decryptField, encryptField } from "@/lib/crypto";
 import { newId } from "@/lib/ids";
@@ -35,6 +36,7 @@ import {
   nextEmployeeNumber,
   nicTaken,
   planEmployeeLimit,
+  subtreeDepth,
   tenantTimezone,
   updateEmployeeRow,
   type EmployeeInsert,
@@ -191,7 +193,12 @@ async function validateRefs(
   if (d.branchId && !(await branchExists(tx, tenantId, d.branchId))) throw fieldError("branchId", "Branch not found");
 }
 
-/** Manager must be active/on notice; the chain stays acyclic and at most 20 managers deep. */
+/**
+ * Manager must be an active/on-notice employee of the tenant. By design the manager may be anyone in
+ * the tenant (not limited to the caller's scope), so the "must be active" error and `managerName`
+ * reveal the name/status of out-of-scope employees. The chain stays acyclic and, counting the moved
+ * employee's own reports, at most 20 levels deep. Callers hold the employees lock.
+ */
 async function validateManager(tx: Tx, tenantId: string, managerId: string, employeeId?: string): Promise<void> {
   if (managerId === employeeId) throw new ConflictError("MANAGER_CYCLE", "An employee cannot manage themself");
   if (!(await isActiveEmployee(tx, managerId))) throw fieldError("managerEmployeeId", "Manager must be an active employee");
@@ -199,10 +206,24 @@ async function validateManager(tx: Tx, tenantId: string, managerId: string, empl
   if (employeeId && chain.includes(employeeId)) {
     throw new ConflictError("MANAGER_CYCLE", "This manager assignment would create a reporting loop");
   }
-  if (chain.length > MAX_MANAGER_DEPTH) {
-    throw new ConflictError("MANAGER_CYCLE", `The reporting chain may be at most ${MAX_MANAGER_DEPTH} levels deep`);
+  const below = employeeId ? await subtreeDepth(tx, tenantId, employeeId) : 0;
+  if (chain.length + below > MAX_MANAGER_DEPTH) {
+    throw new ConflictError("MANAGER_DEPTH", `The reporting chain may be at most ${MAX_MANAGER_DEPTH} levels deep`);
   }
 }
+
+/** Probation must not precede joining; a date of birth must be in the past (tenant-local today). */
+function validateDates(d: { joinedOn: string; probationEndsOn?: string | null; dob?: string | null }, today: string): void {
+  if (d.probationEndsOn && d.probationEndsOn < d.joinedOn) {
+    throw fieldError("probationEndsOn", "Probation cannot end before the joining date");
+  }
+  if (d.dob && d.dob >= today) throw fieldError("dob", "Date of birth must be in the past");
+}
+
+const asId = (id: string): string => {
+  if (!z.uuid().safeParse(id).success) throw notFound();
+  return id;
+};
 
 /** Needs `hrm.employee.read`; rows outside the caller's scope never appear. */
 export async function listEmployees(
@@ -227,6 +248,7 @@ export async function listEmployees(
 export async function getEmployee(ctx: RequestContext, id: string, db: Db = getAppDb()): Promise<EmployeeDetail> {
   assertModule(ctx, "hrm");
   assertPermission(ctx, READ);
+  asId(id);
   return withTenant(
     ctx.tenantId,
     async (tx) => {
@@ -247,6 +269,7 @@ export async function createEmployee(ctx: RequestContext, input: unknown, db: Db
     ctx.tenantId,
     async (tx) => {
       await lockTenantKey(tx, ctx.tenantId, "employees");
+      validateDates(data, todayIn(await tenantTimezone(tx, ctx.tenantId)));
       await validateRefs(tx, ctx.tenantId, data);
       if (data.managerEmployeeId) await validateManager(tx, ctx.tenantId, data.managerEmployeeId);
       if (data.nic && (await nicTaken(tx, data.nic))) throw new ConflictError("NIC_TAKEN", "This NIC is already registered");
@@ -334,6 +357,7 @@ export async function updateEmployee(
 ): Promise<EmployeeDetail> {
   assertModule(ctx, "hrm");
   assertPermission(ctx, UPDATE);
+  asId(id);
   const patch: EmployeeUpdateInput = parseOrThrow(employeeUpdateSchema, input);
   requireSensitivePermission(ctx, patch);
   const effectiveOnInput = opts.effectiveOn === undefined ? undefined : parseOrThrow(isoDate, opts.effectiveOn);
@@ -347,6 +371,14 @@ export async function updateEmployee(
       if (!before) throw notFound();
       if (EXITED.includes(before.status)) throw new ConflictError("EMPLOYEE_EXITED", "This employee has left; the record is read-only");
 
+      validateDates(
+        {
+          joinedOn: before.joinedOn,
+          probationEndsOn: patch.probationEndsOn === undefined ? before.probationEndsOn : patch.probationEndsOn,
+          dob: patch.dob,
+        },
+        todayIn(await tenantTimezone(tx, ctx.tenantId)),
+      );
       await validateRefs(tx, ctx.tenantId, patch);
       if (patch.managerEmployeeId && patch.managerEmployeeId !== before.managerEmployeeId) {
         await validateManager(tx, ctx.tenantId, patch.managerEmployeeId, id);
@@ -392,12 +424,21 @@ export async function updateEmployee(
       }
       touchedContext = changed(["departmentId", "branchId", "managerEmployeeId"]).length > 0;
 
+      // Field NAMES only (never values or ciphertext) so edits to bank/NIC/DOB leave a trace.
+      const sensitiveChanged = SENSITIVE_INPUT_KEYS.filter((k) => {
+        if (patch[k] === undefined) return false;
+        if (k === "bankAccountNo") {
+          const old = before.bankAccountNo ? decryptField(before.bankAccountNo, { aad: aad(ctx.tenantId, id) }) : null;
+          return old !== patch.bankAccountNo;
+        }
+        return before[k] !== after[k];
+      });
       await recordAudit(tx, ctx, {
         action: "employee.updated",
         entityType: "employee",
         entityId: id,
-        before: audited(before),
-        after: audited(after),
+        before: { ...audited(before), sensitiveChanged: [] },
+        after: { ...audited(after), sensitiveChanged },
       });
       return toDetail(tx, ctx, after);
     },
@@ -423,6 +464,7 @@ export async function addEmergencyContact(
 ): Promise<EmergencyContact> {
   assertModule(ctx, "hrm");
   assertPermission(ctx, UPDATE);
+  asId(employeeId);
   const data = parseOrThrow(emergencyContactSchema, input);
   return withTenant(
     ctx.tenantId,
@@ -449,6 +491,8 @@ export async function removeEmergencyContact(
 ): Promise<void> {
   assertModule(ctx, "hrm");
   assertPermission(ctx, UPDATE);
+  asId(employeeId);
+  asId(contactId);
   await withTenant(
     ctx.tenantId,
     async (tx) => {
@@ -474,6 +518,7 @@ export async function listEmploymentHistory(
 ): Promise<HistoryEntry[]> {
   assertModule(ctx, "hrm");
   assertPermission(ctx, READ);
+  asId(employeeId);
   return withTenant(
     ctx.tenantId,
     async (tx) => {
