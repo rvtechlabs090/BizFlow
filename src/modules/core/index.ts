@@ -96,6 +96,7 @@ export {
 // --- Members, invitations and roles (Task 11A) ---
 export { inviteUser, acceptInvitation } from "./users/service/invitations";
 export { listMembers, setMemberRoles, disableMember, type Member } from "./users/service/members";
+export { setMembershipEmployee } from "./users/service/employeeLink";
 export { listRoles, createRole, updateRolePermissions, type RoleView } from "./users/service/roles";
 // --- end Members, invitations and roles ---
 
@@ -129,3 +130,12 @@ export {
   type StoredFile,
 } from "./files/fileService";
 // --- end Files ---
+
+// --- Context enrichers (Phase 2A Task 2) ---
+export {
+  registerContextEnricher,
+  clearContextEnrichers,
+  type ContextEnricher,
+  type ContextEnrichment,
+} from "./tenancy/contextEnrichers";
+// --- end Context enrichers ---

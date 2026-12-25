@@ -137,3 +137,18 @@ export async function findOwnerRoleId(tx: Tx): Promise<string | null> {
     .where(and(eq(roles.key, "owner"), eq(roles.isSystem, true)));
   return r?.id ?? null;
 }
+
+export async function findMembershipLink(tx: Tx, membershipId: string) {
+  const [m] = await tx
+    .select({ id: memberships.id, employeeId: memberships.employeeId })
+    .from(memberships)
+    .where(eq(memberships.id, membershipId));
+  return m ?? null;
+}
+
+export async function setMembershipEmployeeId(tx: Tx, membershipId: string, employeeId: string | null) {
+  await tx
+    .update(memberships)
+    .set({ employeeId, updatedAt: new Date() })
+    .where(eq(memberships.id, membershipId));
+}

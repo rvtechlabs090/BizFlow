@@ -26,6 +26,7 @@ import {
   insertInvitation,
   insertMembership,
   insertUserIfAbsent,
+  linkEmployeeIfFree,
   peekPending,
   reactivateMembership,
   revokePending,
@@ -58,7 +59,7 @@ const tenantIdSchema = z.uuid();
 export async function inviteUser(
   ctx: RequestContext,
   mailer: Mailer,
-  input: { email: string; roleIds: string[] },
+  input: { email: string; roleIds: string[]; employeeId?: string },
   db: Db = getAppDb(),
   now: () => Date = () => new Date(),
 ): Promise<{ invitationId: string }> {
@@ -103,12 +104,13 @@ export async function inviteUser(
         tokenHash: secret.hash,
         expiresAt: new Date(at.getTime() + INVITATION_TTL_MS),
         invitedBy: ctx.userId,
+        employeeId: data.employeeId,
       });
       await recordAudit(tx, ctx, {
         action: "invitation.sent",
         entityType: "invitation",
         entityId: invitationId,
-        after: { email: data.email, roleIds: roles.map((r) => r.id) },
+        after: { email: data.email, roleIds: roles.map((r) => r.id), employeeId: data.employeeId },
       });
       const mail = await findMailContext(tx, ctx.tenantId, ctx.userId);
       return { invitationId, token: `${ctx.tenantId}.${secret.token}`, ...mail };
@@ -275,6 +277,23 @@ export async function acceptInvitation(
         entityId: inv.id,
         after: { membershipId, roleIds, newUser: !user, accountTakenOver: !!user && needsCredentials },
       });
+      if (inv.employeeId) {
+        if (await linkEmployeeIfFree(tx, membershipId, inv.employeeId)) {
+          await recordAudit(tx, actor, {
+            action: "membership.employee_linked",
+            entityType: "membership",
+            entityId: membershipId,
+            after: { employeeId: inv.employeeId, via: "invitation" },
+          });
+        } else {
+          await recordAudit(tx, actor, {
+            action: "invitation.link_skipped",
+            entityType: "invitation",
+            entityId: inv.id,
+            after: { employeeId: inv.employeeId, membershipId },
+          });
+        }
+      }
       return { ok: true, reactivatedId: reactivate ?? undefined };
     },
     db,

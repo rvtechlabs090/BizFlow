@@ -1,0 +1,130 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
+import { newId } from "@/lib/ids";
+import { ConflictError, ForbiddenError, NotFoundError } from "@/lib/errors";
+import { memberships } from "@/modules/core/db/schema";
+import { createMemoryMailer } from "@/modules/core/auth/mailer";
+import { flushPendingMail } from "@/modules/core/auth/mailDispatch";
+import { seedCatalogs } from "@/modules/core/tenancy/seed";
+import { setMembershipEmployee } from "@/modules/core/users/service/employeeLink";
+import { acceptInvitation, inviteUser } from "@/modules/core/users/service/invitations";
+import { ContextCache } from "@/modules/core/tenancy/contextCache";
+import { ctxFor as realCtxFor } from "./helpers/ctx";
+import { addMember, auditRows, ctxFor, provision, roleIdByKey } from "./helpers/membersFixture";
+import { asTenant, createTestDatabase, rejection, type TestDatabase } from "./helpers/db";
+
+const STRONG = "purple monkey dishwasher";
+const tokenOf = (text: string) => new URL(/https?:\/\/\S+/.exec(text)![0]).searchParams.get("token")!;
+
+describe("employee login link", () => {
+  let t: TestDatabase;
+  let n = 0;
+  beforeAll(async () => {
+    t = await createTestDatabase();
+    await seedCatalogs(t.migratorDb);
+  });
+  afterAll(async () => {
+    await t?.drop();
+  });
+
+  const employeeOf = (tenantId: string, membershipId: string) =>
+    asTenant(t.migratorDb, tenantId, async (tx) => {
+      const [m] = await tx.select().from(memberships).where(eq(memberships.id, membershipId));
+      return m!.employeeId;
+    });
+
+  it("links and unlinks; the loaded context follows after invalidation", async () => {
+    const p = await provision(t);
+    const m = await addMember(t, p.tenantId, ["employee"]);
+    const emp = newId();
+    const cache = new ContextCache();
+    expect((await realCtxFor(t, m.userId, p.tenantId, cache)).employeeId).toBeUndefined();
+
+    await setMembershipEmployee(p.ownerCtx, m.membershipId, emp, t.appDb);
+    expect(await employeeOf(p.tenantId, m.membershipId)).toBe(emp);
+    // Invalidation hits the default cache; a fresh cache sees the new link.
+    expect((await realCtxFor(t, m.userId, p.tenantId)).employeeId).toBe(emp);
+    expect(await auditRows(t, p.tenantId, "membership.employee_linked")).toHaveLength(1);
+
+    await setMembershipEmployee(p.ownerCtx, m.membershipId, null, t.appDb);
+    expect(await employeeOf(p.tenantId, m.membershipId)).toBeNull();
+    expect((await realCtxFor(t, m.userId, p.tenantId)).employeeId).toBeUndefined();
+    expect(await auditRows(t, p.tenantId, "membership.employee_unlinked")).toHaveLength(1);
+  });
+
+  it("rejects changing your own link", async () => {
+    const p = await provision(t);
+    const err = await rejection(setMembershipEmployee(p.ownerCtx, p.ownerMembershipId, newId(), t.appDb));
+    expect(err).toBeInstanceOf(ConflictError);
+    expect((err as ConflictError).code).toBe("SELF_LINK_CHANGE");
+  });
+
+  it("needs core.user.manage", async () => {
+    const p = await provision(t);
+    const m = await addMember(t, p.tenantId, ["employee"]);
+    const ctx = ctxFor({ tenantId: p.tenantId, userId: p.ownerUserId, membershipId: p.ownerMembershipId }, ["core.user.read"]);
+    const err = await rejection(setMembershipEmployee(ctx, m.membershipId, newId(), t.appDb));
+    expect(err).toBeInstanceOf(ForbiddenError);
+    expect((err as ForbiddenError).code).toBe("PERMISSION_DENIED");
+  });
+
+  it("a membership of another tenant is NotFound", async () => {
+    const a = await provision(t);
+    const b = await provision(t, "Other Co");
+    const foreign = await addMember(t, b.tenantId, ["employee"]);
+    expect(await rejection(setMembershipEmployee(a.ownerCtx, foreign.membershipId, newId(), t.appDb))).toBeInstanceOf(NotFoundError);
+    expect(await rejection(setMembershipEmployee(a.ownerCtx, "not-a-uuid", newId(), t.appDb))).toBeInstanceOf(NotFoundError);
+  });
+
+  it("one employee cannot be linked to two logins", async () => {
+    const p = await provision(t);
+    const m1 = await addMember(t, p.tenantId, ["employee"]);
+    const m2 = await addMember(t, p.tenantId, ["employee"]);
+    const emp = newId();
+    await setMembershipEmployee(p.ownerCtx, m1.membershipId, emp, t.appDb);
+    const err = await rejection(setMembershipEmployee(p.ownerCtx, m2.membershipId, emp, t.appDb));
+    expect(err).toBeInstanceOf(ConflictError);
+    expect((err as ConflictError).code).toBe("EMPLOYEE_ALREADY_LINKED");
+    expect(await employeeOf(p.tenantId, m2.membershipId)).toBeNull();
+  });
+
+  it.todo("an employee id from another tenant is NotFound (needs the employees FK, Task 3/10)");
+
+  async function invite(p: Awaited<ReturnType<typeof provision>>, employeeId: string) {
+    const mailer = createMemoryMailer();
+    const email = `link${++n}@example.com`;
+    await inviteUser(
+      p.ownerCtx,
+      mailer,
+      { email, roleIds: [await roleIdByKey(t, p.tenantId, "employee")], employeeId },
+      t.appDb,
+    );
+    await flushPendingMail();
+    return { email, token: tokenOf(mailer.outbox[mailer.outbox.length - 1]!.text) };
+  }
+  const membershipByEmail = (tenantId: string) =>
+    asTenant(t.migratorDb, tenantId, (tx) => tx.select().from(memberships));
+
+  it("an invitation carrying employeeId links on accept", async () => {
+    const p = await provision(t);
+    const emp = newId();
+    const inv = await invite(p, emp);
+    expect((await acceptInvitation(t.appDb, { token: inv.token, name: "New", password: STRONG })).ok).toBe(true);
+    const linked = (await membershipByEmail(p.tenantId)).filter((m) => m.employeeId === emp);
+    expect(linked).toHaveLength(1);
+    expect(await auditRows(t, p.tenantId, "invitation.link_skipped")).toHaveLength(0);
+  });
+
+  it("accept still succeeds, unlinked, when the employee is already linked; audits link_skipped", async () => {
+    const p = await provision(t);
+    const m = await addMember(t, p.tenantId, ["employee"]);
+    const emp = newId();
+    await setMembershipEmployee(p.ownerCtx, m.membershipId, emp, t.appDb);
+    const inv = await invite(p, emp);
+    expect((await acceptInvitation(t.appDb, { token: inv.token, name: "New", password: STRONG })).ok).toBe(true);
+    const all = await membershipByEmail(p.tenantId);
+    expect(all.filter((x) => x.employeeId === emp)).toHaveLength(1);
+    expect(all.filter((x) => x.tenantId === p.tenantId)).toHaveLength(3);
+    expect(await auditRows(t, p.tenantId, "invitation.link_skipped")).toHaveLength(1);
+  });
+});

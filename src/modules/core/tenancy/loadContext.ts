@@ -4,6 +4,7 @@ import { listUserMemberships } from "../auth/repo/authRepo";
 import { resolveSession } from "../auth/session";
 import { effectiveModules, mergePermissions } from "../authz/permissions";
 import type { RequestContext } from "./context";
+import { listContextEnrichers, type ContextEnricher } from "./contextEnrichers";
 import { defaultContextCache, type ContextBundle, type ContextCache } from "./contextCache";
 import {
   findLatestSubscriptionStatus,
@@ -32,10 +33,11 @@ export async function loadRequestContext(
   db: Db,
   sessionToken: string | undefined,
   meta: { ip: string; requestId: string },
-  opts: { cache?: ContextCache } = {},
+  opts: { cache?: ContextCache; enrichers?: readonly ContextEnricher[] } = {},
 ): Promise<RequestContext> {
   if (!sessionToken) throw new UnauthenticatedError();
   const cache = opts.cache ?? defaultContextCache;
+  const enrichers = opts.enrichers ?? listContextEnrichers();
   const session = await resolveSession(db, sessionToken);
   if (!session) throw new UnauthenticatedError();
   const tenantId = session.activeTenantId;
@@ -61,8 +63,18 @@ export async function loadRequestContext(
         const enabled = await listEnabledModuleCodes(tx);
         const deps = await listModuleDependencies(tx);
         const subscriptionStatus = await findLatestSubscriptionStatus(tx);
+        // Enrichers also run sequentially on the same tx; a throw fails the load (fail closed).
+        const departmentIds = new Set<string>();
+        const branchIds = new Set<string>();
+        for (const e of enrichers) {
+          const r = await e.load(tx, { membershipId: m.membershipId, employeeId: member.employeeId });
+          for (const d of r.departmentIds ?? []) departmentIds.add(d);
+          for (const b of r.branchIds ?? []) branchIds.add(b);
+        }
         return {
           employeeId: member.employeeId,
+          departmentIds: [...departmentIds],
+          branchIds: [...branchIds],
           permissions: mergePermissions(grants),
           enabledModules: effectiveModules(enabled, deps),
           subscriptionStatus,
@@ -81,6 +93,8 @@ export async function loadRequestContext(
     tenantId,
     membershipId: m.membershipId,
     employeeId: bundle.employeeId,
+    departmentIds: [...bundle.departmentIds],
+    branchIds: [...bundle.branchIds],
     // Per-request copies: callers (even via casts) cannot mutate the cached bundle.
     permissions: new Map(bundle.permissions),
     enabledModules: new Set(bundle.enabledModules),

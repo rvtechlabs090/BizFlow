@@ -342,7 +342,7 @@ describe("loadRequestContext", () => {
     });
 
     it("entries are capped and expired entries are swept", async () => {
-      const bundle = { permissions: new Map(), enabledModules: new Set<string>(), subscriptionStatus: "trial" };
+      const bundle = { departmentIds: [], branchIds: [], permissions: new Map(), enabledModules: new Set<string>(), subscriptionStatus: "trial" };
       let now = 0;
       const cache = new ContextCache(() => now, 3);
       for (const k of ["a", "b", "c"]) cache.set(k, "t", bundle, cache.epoch);
@@ -355,7 +355,7 @@ describe("loadRequestContext", () => {
     });
 
     it("a cached entry is a miss for a different tenant id", () => {
-      const bundle = { permissions: new Map(), enabledModules: new Set<string>(), subscriptionStatus: "trial" };
+      const bundle = { departmentIds: [], branchIds: [], permissions: new Map(), enabledModules: new Set<string>(), subscriptionStatus: "trial" };
       const cache = new ContextCache();
       cache.set("m", "t1", bundle, cache.epoch);
       expect(cache.get("m", "t1")).toBeDefined();

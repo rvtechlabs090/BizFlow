@@ -9,6 +9,7 @@ import {
 } from "@/modules/core/db/schema";
 import type { RequestContext } from "@/modules/core/tenancy/context";
 import { ContextCache } from "@/modules/core/tenancy/contextCache";
+import type { ContextEnricher } from "@/modules/core/tenancy/contextEnrichers";
 import { loadRequestContext } from "@/modules/core/tenancy/loadContext";
 import { provisionTenant } from "@/modules/core/tenancy/provisioning";
 import { asTenant, type TestDatabase } from "./db";
@@ -45,6 +46,7 @@ export async function ctxFor(
   userId: string,
   tenantId: string,
   cache: ContextCache = new ContextCache(),
+  enrichers?: readonly ContextEnricher[],
 ): Promise<RequestContext> {
   const { token } = await createSession(t.appDb, {
     userId,
@@ -53,7 +55,7 @@ export async function ctxFor(
     ip: meta.ip,
     userAgent: "ua",
   });
-  return loadRequestContext(t.appDb, token, meta, { cache });
+  return loadRequestContext(t.appDb, token, meta, { cache, enrichers });
 }
 
 /** Adds an active member holding exactly `codes` (scope all) via a custom role; returns its ctx. */

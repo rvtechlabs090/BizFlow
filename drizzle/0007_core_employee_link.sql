@@ -1,0 +1,2 @@
+ALTER TABLE "invitations" ADD COLUMN "employee_id" uuid;--> statement-breakpoint
+CREATE UNIQUE INDEX "memberships_tenant_employee_uniq" ON "memberships" USING btree ("tenant_id","employee_id") WHERE "memberships"."employee_id" is not null;

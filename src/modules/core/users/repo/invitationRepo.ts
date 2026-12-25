@@ -73,6 +73,7 @@ export async function insertInvitation(
     tokenHash: string;
     expiresAt: Date;
     invitedBy: string;
+    employeeId?: string;
   },
 ): Promise<string> {
   const [r] = await tx.insert(invitations).values(row).returning({ id: invitations.id });
@@ -184,4 +185,29 @@ export async function expirePendingByInviter(tx: Tx, userId: string, now: Date):
     .where(and(eq(invitations.invitedBy, userId), isNull(invitations.acceptedAt), gt(invitations.expiresAt, now)))
     .returning({ id: invitations.id });
   return rows.length;
+}
+
+/**
+ * Links the employee to the membership unless the membership already has one or another
+ * membership holds that employee (unique index, caught in a savepoint). True when linked.
+ */
+export async function linkEmployeeIfFree(
+  tx: Tx,
+  membershipId: string,
+  employeeId: string,
+): Promise<boolean> {
+  try {
+    return await tx.transaction(async (sp) => {
+      const rows = await sp
+        .update(memberships)
+        .set({ employeeId, updatedAt: new Date() })
+        .where(and(eq(memberships.id, membershipId), isNull(memberships.employeeId)))
+        .returning({ id: memberships.id });
+      return rows.length === 1;
+    });
+  } catch (err) {
+    const e = err as { code?: unknown; cause?: { code?: unknown } };
+    if ((e.cause?.code ?? e.code) === "23505") return false;
+    throw err;
+  }
 }
