@@ -13,6 +13,7 @@ describe("instrumentation register()", () => {
   afterEach(() => {
     process.env = { ...saved };
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
   });
 
   async function run() {
@@ -21,7 +22,7 @@ describe("instrumentation register()", () => {
   }
 
   it("exits 1 with a clear message when env is invalid in production", async () => {
-    process.env.NODE_ENV = "production";
+    vi.stubEnv("NODE_ENV", "production");
     getEnv.mockImplementation(() => {
       throw new Error("Invalid environment variables:\n  - DATA_ENCRYPTION_KEY: placeholder");
     });
@@ -33,7 +34,7 @@ describe("instrumentation register()", () => {
   });
 
   it("rethrows (no exit) outside production", async () => {
-    process.env.NODE_ENV = "development";
+    vi.stubEnv("NODE_ENV", "development");
     getEnv.mockImplementation(() => {
       throw new Error("bad env");
     });
@@ -43,7 +44,7 @@ describe("instrumentation register()", () => {
   });
 
   it("does nothing during the production build or in other runtimes", async () => {
-    process.env.NODE_ENV = "production";
+    vi.stubEnv("NODE_ENV", "production");
     getEnv.mockImplementation(() => {
       throw new Error("bad env");
     });
@@ -58,7 +59,7 @@ describe("instrumentation register()", () => {
   });
 
   it("is silent when env is valid", async () => {
-    process.env.NODE_ENV = "production";
+    vi.stubEnv("NODE_ENV", "production");
     const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
     await run();
     expect(exit).not.toHaveBeenCalled();

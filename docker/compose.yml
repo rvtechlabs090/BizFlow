@@ -13,7 +13,7 @@ services:
       BIZOS_MIGRATOR_PASSWORD: ${BIZOS_MIGRATOR_PASSWORD:-bizos_migrator}
       BIZOS_APP_PASSWORD: ${BIZOS_APP_PASSWORD:-bizos_app}
     ports:
-      - "${POSTGRES_HOST_PORT:-5433}:5432"
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5433}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./roles.sql:/docker-entrypoint-roles/roles.sql:ro
@@ -28,8 +28,8 @@ services:
     image: axllent/mailpit:latest
     restart: unless-stopped
     ports:
-      - "1025:1025"
-      - "8025:8025"
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
 
 volumes:
   pgdata:
