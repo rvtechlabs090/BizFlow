@@ -8,6 +8,7 @@ import {
   roles,
   users,
 } from "@/modules/core/db/schema";
+import { employees } from "@/modules/hrm/db/schema";
 import { provisionTenant } from "@/modules/core/tenancy/provisioning";
 import type { RequestContext, Scope } from "@/modules/core/tenancy/context";
 import { asTenant, type TestDatabase } from "./db";
@@ -86,4 +87,22 @@ export async function auditRows(t: TestDatabase, tenantId: string, action: strin
   return asTenant(t.migratorDb, tenantId, (tx) =>
     tx.select().from(auditLogs).where(eq(auditLogs.action, action)),
   );
+}
+
+/** Inserts a minimal real employee (migrator handle) and returns its id; needed now that employee links are FK-checked. */
+export async function mkEmployee(t: TestDatabase, tenantId: string): Promise<string> {
+  const id = newId();
+  await asTenant(t.migratorDb, tenantId, (tx) =>
+    tx.insert(employees).values({
+      id,
+      tenantId,
+      employeeNo: `E-${id}`,
+      firstName: "Test",
+      lastName: "Employee",
+      fullName: "Test Employee",
+      employmentType: "permanent",
+      joinedOn: "2026-01-01",
+    }),
+  );
+  return id;
 }

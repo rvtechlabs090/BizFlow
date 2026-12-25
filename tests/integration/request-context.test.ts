@@ -11,7 +11,7 @@ import {
   tenantModules,
   users,
 } from "@/modules/core/db/schema";
-import { corePermissions } from "@/modules/core/authz/catalog";
+import { allPermissions } from "@/modules/core/authz/catalog";
 import { createSession } from "@/modules/core/auth/session";
 import { provisionTenant } from "@/modules/core/tenancy/provisioning";
 import { seedCatalogs } from "@/modules/core/tenancy/seed";
@@ -24,6 +24,7 @@ import {
   invalidateTenantCache,
 } from "@/modules/core/tenancy/contextCache";
 import { loadRequestContext } from "@/modules/core/tenancy/loadContext";
+import { mkEmployee } from "./helpers/membersFixture";
 import { asTenant, createTestDatabase, rejection, type TestDatabase } from "./helpers/db";
 
 const meta = { ip: "10.0.0.9", requestId: "req-1" };
@@ -130,7 +131,7 @@ describe("loadRequestContext", () => {
         requestId: "req-1",
         ip: "10.0.0.9",
       });
-      expect([...ctx.permissions.keys()].sort()).toEqual(corePermissions.map((p) => p.code).sort());
+      expect([...ctx.permissions.keys()].sort()).toEqual(allPermissions.map((p) => p.code).sort());
       expect([...ctx.permissions.values()].every((s) => s === "all")).toBe(true);
       expect([...ctx.enabledModules].sort()).toEqual(["attendance", "core", "hrm"]);
     });
@@ -138,7 +139,7 @@ describe("loadRequestContext", () => {
     it("exposes memberships.employee_id", async () => {
       const { tenantId } = await prov();
       const m = await addMember(tenantId, [await roleId(tenantId, "employee")]);
-      const employeeId = newId();
+      const employeeId = await mkEmployee(t, tenantId);
       await asTenant(t.migratorDb, tenantId, (tx) =>
         tx.update(memberships).set({ employeeId }).where(eq(memberships.id, m.membershipId)),
       );
@@ -148,13 +149,21 @@ describe("loadRequestContext", () => {
       expect(ctx.employeeId).toBe(employeeId);
     });
 
-    it("Employee-template user has only core.dashboard.read", async () => {
+    it("Employee-template user has the dashboard plus its own-scope hrm grants", async () => {
       const { tenantId } = await prov();
       const m = await addMember(tenantId, [await roleId(tenantId, "employee")]);
       const ctx = await loadRequestContext(t.appDb, await session(m.userId, tenantId), meta, {
         cache: new ContextCache(),
       });
-      expect([...ctx.permissions.keys()]).toEqual(["core.dashboard.read"]);
+      expect([...ctx.permissions.entries()].sort()).toEqual(
+        [
+          ["core.dashboard.read", "all"],
+          ["hrm.department.read", "all"],
+          ["hrm.designation.read", "all"],
+          ["hrm.document.read", "own"],
+          ["hrm.employee.read", "own"],
+        ].sort(),
+      );
     });
 
     it("two roles -> widest scope per code", async () => {
@@ -296,7 +305,7 @@ describe("loadRequestContext", () => {
       let now = 1_000_000;
       const cache = new ContextCache(() => now);
       const first = await loadRequestContext(t.appDb, token, meta, { cache });
-      expect(first.permissions.size).toBe(corePermissions.length);
+      expect(first.permissions.size).toBe(allPermissions.length);
 
       // Role change by a code path that forgot to invalidate.
       const owner = await roleId(tenantId, "owner");
@@ -307,10 +316,14 @@ describe("loadRequestContext", () => {
       });
 
       now += CONTEXT_CACHE_TTL_MS - 1;
-      expect((await loadRequestContext(t.appDb, token, meta, { cache })).permissions.size).toBe(corePermissions.length);
+      expect((await loadRequestContext(t.appDb, token, meta, { cache })).permissions.size).toBe(allPermissions.length);
       now += 2;
-      expect([...(await loadRequestContext(t.appDb, token, meta, { cache })).permissions.keys()]).toEqual([
+      expect([...(await loadRequestContext(t.appDb, token, meta, { cache })).permissions.keys()].sort()).toEqual([
         "core.dashboard.read",
+        "hrm.department.read",
+        "hrm.designation.read",
+        "hrm.document.read",
+        "hrm.employee.read",
       ]);
     });
 

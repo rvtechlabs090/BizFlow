@@ -34,10 +34,38 @@ export const corePermissions = Object.freeze([
   core("core.dashboard.read", false, "View the dashboard"),
 ].map((p) => Object.freeze(p))) satisfies readonly PermissionDef[];
 
+const hrm = (
+  code: string,
+  supportsScope: boolean,
+  description: string,
+): PermissionDef & { moduleCode: "hrm" } => ({
+  code,
+  moduleCode: "hrm",
+  supportsScope,
+  description,
+});
+
+/** HRM permission definitions (data only; core never imports the hrm module) [Phase 2A]. */
+export const hrmPermissions = Object.freeze([
+  hrm("hrm.department.read", false, "View departments"),
+  hrm("hrm.department.manage", false, "Create, edit and delete departments"),
+  hrm("hrm.designation.read", false, "View designations"),
+  hrm("hrm.designation.manage", false, "Create, edit and delete designations"),
+  hrm("hrm.employee.read", true, "View employees"),
+  hrm("hrm.employee.create", false, "Create employees"),
+  hrm("hrm.employee.update", true, "Edit employees"),
+  hrm("hrm.employee.sensitive.read", false, "View NIC, date of birth and bank details"),
+  hrm("hrm.employee.import", false, "Import employees from CSV"),
+  hrm("hrm.document.read", true, "View employee documents"),
+  hrm("hrm.document.manage", true, "Upload and delete employee documents"),
+  hrm("hrm.lifecycle.read", true, "View onboarding and exit cases"),
+  hrm("hrm.lifecycle.manage", true, "Manage onboarding, resignation and termination"),
+].map((p) => Object.freeze(p))) satisfies readonly PermissionDef[];
+
 /**
  * Every permission in the system. Later phases append their module catalog here
  * (e.g. `...hrmPermissions`); seeding and the Owner role template both derive from this list.
  */
-export const allPermissions: readonly PermissionDef[] = Object.freeze([...corePermissions]);
+export const allPermissions: readonly PermissionDef[] = Object.freeze([...corePermissions, ...hrmPermissions]);
 
 export type PermissionGrant = { code: string; scope: Scope };

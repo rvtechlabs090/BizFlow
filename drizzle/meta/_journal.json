@@ -57,6 +57,20 @@
       "when": 1798168988343,
       "tag": "0007_core_employee_link",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798169214751,
+      "tag": "0008_hrm_schema",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798169219778,
+      "tag": "0009_hrm_rls_fks",
+      "breakpoints": true
     }
   ]
 }

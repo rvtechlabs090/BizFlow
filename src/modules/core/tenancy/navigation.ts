@@ -41,6 +41,30 @@ const NAV: readonly NavDef[] = [
     module: "core",
     anyOf: SETTINGS_PERMISSIONS,
   },
+  {
+    key: "employees",
+    label: "Employees",
+    href: "/employees",
+    icon: "Users",
+    module: "hrm",
+    anyOf: ["hrm.employee.read"],
+  },
+  {
+    key: "departments",
+    label: "Departments",
+    href: "/departments",
+    icon: "Network",
+    module: "hrm",
+    anyOf: ["hrm.department.read"],
+  },
+  {
+    key: "designations",
+    label: "Designations",
+    href: "/designations",
+    icon: "BadgeCheck",
+    module: "hrm",
+    anyOf: ["hrm.designation.read"],
+  },
 ];
 
 /**

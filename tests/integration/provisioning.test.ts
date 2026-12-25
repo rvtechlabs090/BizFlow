@@ -110,9 +110,13 @@ describe("seed catalogs and tenant provisioning", () => {
       });
       const perms = await t.migratorDb.select().from(permissions);
       expect(perms.map((p) => p.code).sort()).toEqual(
+        allPermissions.map((p) => p.code).sort(),
+      );
+      expect(perms.filter((p) => p.moduleCode === "core").map((p) => p.code).sort()).toEqual(
         corePermissions.map((p) => p.code).sort(),
       );
-      expect(perms.every((p) => p.moduleCode === "core")).toBe(true);
+      expect(perms.filter((p) => p.moduleCode === "hrm")).toHaveLength(13);
+      expect(perms.every((p) => p.moduleCode === "core" || p.moduleCode === "hrm")).toBe(true);
     });
 
     it("seeds plans with the specified active flags and modules", async () => {
@@ -197,8 +201,12 @@ describe("seed catalogs and tenant provisioning", () => {
       expect(admin).not.toContain("core.tenant.manage");
       expect(admin).toContain("core.module.manage");
       expect(admin).toContain("core.role.manage");
-      expect((await permsOf(tenantId, "employee")).map((p) => p.permissionCode)).toEqual([
+      expect((await permsOf(tenantId, "employee")).map((p) => p.permissionCode).sort()).toEqual([
         "core.dashboard.read",
+        "hrm.department.read",
+        "hrm.designation.read",
+        "hrm.document.read",
+        "hrm.employee.read",
       ]);
       expect(
         (await permsOf(tenantId, "external_accountant")).map((p) => p.permissionCode),
@@ -265,9 +273,9 @@ describe("seed catalogs and tenant provisioning", () => {
       expect((await permsOf(a.tenantId, "employee")).map((p) => p.permissionCode)).toContain(
         "core.audit.read",
       );
-      expect((await permsOf(b.tenantId, "employee")).map((p) => p.permissionCode)).toEqual([
-        "core.dashboard.read",
-      ]);
+      expect((await permsOf(b.tenantId, "employee")).map((p) => p.permissionCode)).not.toContain(
+        "core.audit.read",
+      );
     });
 
     it("tenant B's context sees none of tenant A's provisioned rows", async () => {

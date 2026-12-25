@@ -57,6 +57,7 @@ export {
 export { seedCatalogs } from "./tenancy/seed";
 export {
   corePermissions,
+  hrmPermissions,
   allPermissions,
   type PermissionDef,
   type PermissionGrant,

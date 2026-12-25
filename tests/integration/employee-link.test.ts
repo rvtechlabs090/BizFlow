@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { newId } from "@/lib/ids";
 import { ConflictError, ForbiddenError, NotFoundError } from "@/lib/errors";
-import { memberships } from "@/modules/core/db/schema";
+import { invitations, memberships } from "@/modules/core/db/schema";
 import { createMemoryMailer } from "@/modules/core/auth/mailer";
 import { flushPendingMail } from "@/modules/core/auth/mailDispatch";
 import { seedCatalogs } from "@/modules/core/tenancy/seed";
@@ -10,7 +10,7 @@ import { setMembershipEmployee } from "@/modules/core/users/service/employeeLink
 import { acceptInvitation, inviteUser } from "@/modules/core/users/service/invitations";
 import { ContextCache } from "@/modules/core/tenancy/contextCache";
 import { ctxFor as realCtxFor } from "./helpers/ctx";
-import { ALL_CODES, addMember, auditRows, ctxFor, provision, roleIdByKey } from "./helpers/membersFixture";
+import { ALL_CODES, addMember, auditRows, ctxFor, mkEmployee, provision, roleIdByKey } from "./helpers/membersFixture";
 import { asTenant, createTestDatabase, rejection, type TestDatabase } from "./helpers/db";
 
 const STRONG = "purple monkey dishwasher";
@@ -36,7 +36,7 @@ describe("employee login link", () => {
   it("links and unlinks; the loaded context follows after invalidation", async () => {
     const p = await provision(t);
     const m = await addMember(t, p.tenantId, ["employee"]);
-    const emp = newId();
+    const emp = await mkEmployee(t, p.tenantId);
     const cache = new ContextCache();
     expect((await realCtxFor(t, m.userId, p.tenantId, cache)).employeeId).toBeUndefined();
 
@@ -96,7 +96,7 @@ describe("employee login link", () => {
     const p = await provision(t);
     const m1 = await addMember(t, p.tenantId, ["employee"]);
     const m2 = await addMember(t, p.tenantId, ["employee"]);
-    const emp = newId();
+    const emp = await mkEmployee(t, p.tenantId);
     await setMembershipEmployee(p.ownerCtx, m1.membershipId, emp, t.appDb);
     const err = await rejection(setMembershipEmployee(p.ownerCtx, m2.membershipId, emp, t.appDb));
     expect(err).toBeInstanceOf(ConflictError);
@@ -104,7 +104,15 @@ describe("employee login link", () => {
     expect(await employeeOf(p.tenantId, m2.membershipId)).toBeNull();
   });
 
-  it.todo("an employee id from another tenant is NotFound (needs the employees FK, Task 3/10)");
+  it("an employee id from another tenant is NotFound", async () => {
+    const a = await provision(t);
+    const b = await provision(t, "Other Co 2");
+    const m = await addMember(t, a.tenantId, ["employee"]);
+    const foreignEmp = await mkEmployee(t, b.tenantId);
+    const err = await rejection(setMembershipEmployee(a.ownerCtx, m.membershipId, foreignEmp, t.appDb));
+    expect(err).toBeInstanceOf(NotFoundError);
+    expect(await employeeOf(a.tenantId, m.membershipId)).toBeNull();
+  });
 
   async function invite(p: Awaited<ReturnType<typeof provision>>, employeeId: string) {
     const mailer = createMemoryMailer();
@@ -130,7 +138,7 @@ describe("employee login link", () => {
     // without employeeId, invite alone is fine
     await inviteUser(inviteOnly, createMemoryMailer(), { email: `y${++n}@example.com`, roleIds }, t.appDb);
     const both = ctxFor(base, ALL_CODES);
-    await inviteUser(both, createMemoryMailer(), { email: `z${++n}@example.com`, roleIds, employeeId: newId() }, t.appDb);
+    await inviteUser(both, createMemoryMailer(), { email: `z${++n}@example.com`, roleIds, employeeId: await mkEmployee(t, p.tenantId) }, t.appDb);
   });
 
   const membershipByEmail = (tenantId: string) =>
@@ -138,7 +146,7 @@ describe("employee login link", () => {
 
   it("an invitation carrying employeeId links on accept", async () => {
     const p = await provision(t);
-    const emp = newId();
+    const emp = await mkEmployee(t, p.tenantId);
     const inv = await invite(p, emp);
     expect((await acceptInvitation(t.appDb, { token: inv.token, name: "New", password: STRONG })).ok).toBe(true);
     const linked = (await membershipByEmail(p.tenantId)).filter((m) => m.employeeId === emp);
@@ -149,7 +157,7 @@ describe("employee login link", () => {
   it("accept still succeeds, unlinked, when the employee is already linked; audits link_skipped", async () => {
     const p = await provision(t);
     const m = await addMember(t, p.tenantId, ["employee"]);
-    const emp = newId();
+    const emp = await mkEmployee(t, p.tenantId);
     await setMembershipEmployee(p.ownerCtx, m.membershipId, emp, t.appDb);
     const inv = await invite(p, emp);
     expect((await acceptInvitation(t.appDb, { token: inv.token, name: "New", password: STRONG })).ok).toBe(true);
@@ -160,31 +168,28 @@ describe("employee login link", () => {
   });
 });
 
-describe("employee link on accept: unknown employee (FK present)", () => {
+describe("invitation employee reference (FK present)", () => {
   let t: TestDatabase;
   beforeAll(async () => {
     t = await createTestDatabase();
     await seedCatalogs(t.migratorDb);
-    // Stand-in for the employees FK that HRM adds: employee ids must exist in a side table.
-    await t.migratorDb.execute(sql`create table tmp_employees (id uuid primary key)`);
-    await t.migratorDb.execute(
-      sql`alter table memberships add constraint memberships_tmp_employee_fk foreign key (employee_id) references tmp_employees(id)`,
-    );
   });
   afterAll(async () => {
     await t?.drop();
   });
 
-  it("an employee that does not exist skips the link but the accept succeeds", async () => {
+  it("inviting with an employee that does not exist, or belongs to another tenant, is rejected and nothing is stored", async () => {
     const p = await provision(t);
-    const mailer = createMemoryMailer();
+    const other = await provision(t, "Other Co 3");
     const roleIds = [await roleIdByKey(t, p.tenantId, "employee")];
-    await inviteUser(p.ownerCtx, mailer, { email: "ghost@example.com", roleIds, employeeId: newId() }, t.appDb);
-    await flushPendingMail();
-    const token = tokenOf(mailer.outbox[mailer.outbox.length - 1]!.text);
-    expect((await acceptInvitation(t.appDb, { token, name: "Ghost", password: STRONG })).ok).toBe(true);
-    const rows = await asTenant(t.migratorDb, p.tenantId, (tx) => tx.select().from(memberships));
-    expect(rows.filter((m) => m.tenantId === p.tenantId && m.employeeId !== null)).toHaveLength(0);
-    expect(await auditRows(t, p.tenantId, "invitation.link_skipped")).toHaveLength(1);
+    const foreign = await mkEmployee(t, other.tenantId);
+    for (const employeeId of [newId(), foreign]) {
+      const err = await rejection(
+        inviteUser(p.ownerCtx, createMemoryMailer(), { email: "ghost@example.com", roleIds, employeeId }, t.appDb),
+      );
+      expect(err).toBeDefined();
+    }
+    const rows = await asTenant(t.migratorDb, p.tenantId, (tx) => tx.select().from(invitations));
+    expect(rows).toHaveLength(0);
   });
 });

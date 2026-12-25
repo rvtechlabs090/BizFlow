@@ -20,7 +20,46 @@ const GOLDEN_CODES = [
   "core.branch.manage",
   "core.audit.read",
   "core.dashboard.read",
+  "hrm.department.read",
+  "hrm.department.manage",
+  "hrm.designation.read",
+  "hrm.designation.manage",
+  "hrm.employee.read",
+  "hrm.employee.create",
+  "hrm.employee.update",
+  "hrm.employee.sensitive.read",
+  "hrm.employee.import",
+  "hrm.document.read",
+  "hrm.document.manage",
+  "hrm.lifecycle.read",
+  "hrm.lifecycle.manage",
 ];
+const CORE_CODES = GOLDEN_CODES.filter((c) => c.startsWith("core."));
+const HRM_CODES = GOLDEN_CODES.filter((c) => c.startsWith("hrm."));
+const SCOPED_HRM = ["hrm.employee.read", "hrm.employee.update", "hrm.document.read", "hrm.document.manage", "hrm.lifecycle.read", "hrm.lifecycle.manage"];
+
+// Phase 2A golden HRM grants per role (code -> scope); everything else denied. Hand-written.
+const GOLDEN_HRM: Record<string, Record<string, Scope>> = {
+  hr_manager: Object.fromEntries(HRM_CODES.map((c) => [c, "all" as Scope])),
+  hr_officer: Object.fromEntries(
+    [
+      "hrm.employee.read",
+      "hrm.employee.create",
+      "hrm.employee.update",
+      "hrm.employee.sensitive.read",
+      "hrm.document.read",
+      "hrm.document.manage",
+      "hrm.lifecycle.read",
+      "hrm.lifecycle.manage",
+      "hrm.department.read",
+      "hrm.designation.read",
+    ].map((c) => [c, "all" as Scope]),
+  ),
+  department_manager: { "hrm.employee.read": "department", "hrm.department.read": "all", "hrm.designation.read": "all" },
+  employee: { "hrm.employee.read": "own", "hrm.document.read": "own", "hrm.department.read": "all", "hrm.designation.read": "all" },
+  payroll_manager: { "hrm.employee.read": "all", "hrm.employee.sensitive.read": "all" },
+  payroll_officer: { "hrm.employee.read": "all" },
+};
 const GOLDEN_TEMPLATE_KEYS = [
   "owner",
   "business_admin",
@@ -112,11 +151,19 @@ describe("permission matrix: roleTemplates x catalog", () => {
     }
   });
 
-  it("golden rows: employee (and the other Phase 1 roles) hold only the dashboard", () => {
+  it("only the scoped hrm permissions support scope", () => {
+    const scoped = allPermissions.filter((p) => p.moduleCode === "hrm" && p.supportsScope).map((p) => p.code);
+    expect(scoped.sort()).toEqual([...SCOPED_HRM].sort());
+  });
+
+  it("golden rows: every non-owner/admin role holds the dashboard plus exactly its golden hrm grants", () => {
     for (const key of GOLDEN_TEMPLATE_KEYS.filter((k) => k !== "owner" && k !== "business_admin")) {
       const ctx = ctxs.get(key)!;
-      for (const code of GOLDEN_CODES) {
+      for (const code of CORE_CODES) {
         expect(outcome(ctx, code), `${key} x ${code}`).toBe(code === "core.dashboard.read" ? "all" : "denied");
+      }
+      for (const code of HRM_CODES) {
+        expect(outcome(ctx, code), `${key} x ${code}`).toBe(GOLDEN_HRM[key]?.[code] ?? "denied");
       }
     }
   });
