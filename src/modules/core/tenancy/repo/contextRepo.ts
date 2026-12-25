@@ -1,5 +1,5 @@
 import { desc, eq } from "drizzle-orm";
-import type { Db, Tx } from "../../db/client";
+import type { Tx } from "../../db/client";
 import {
   membershipRoles,
   memberships,
@@ -7,7 +7,6 @@ import {
   rolePermissions,
   subscriptions,
   tenantModules,
-  tenants,
 } from "../../db/schema";
 import type { Scope } from "../context";
 
