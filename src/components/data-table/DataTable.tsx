@@ -38,6 +38,8 @@ export type DataTableProps = {
   emptyTitle?: string;
   emptyDescription?: string;
   emptyAction?: ReactNode;
+  /** Keep `emptyAction` visible when a search term yields no rows (e.g. a Clear-filters link). */
+  keepEmptyActionOnSearch?: boolean;
   /** URL parameter names; defaults `page` and `q`. */
   pageParam?: string;
   queryParam?: string;
@@ -62,6 +64,7 @@ export function DataTable({
   emptyTitle = "Nothing here yet",
   emptyDescription,
   emptyAction,
+  keepEmptyActionOnSearch = false,
   pageParam = "page",
   queryParam = "q",
 }: DataTableProps) {
@@ -119,8 +122,8 @@ export function DataTable({
       {!busy && rows.length === 0 ? (
         <EmptyState
           title={query ? "No results" : emptyTitle}
-          description={query ? "Try a different search term." : emptyDescription}
-          action={query ? undefined : emptyAction}
+          description={query ? (keepEmptyActionOnSearch ? "Try a different search term or clear the filters." : "Try a different search term.") : emptyDescription}
+          action={query && !keepEmptyActionOnSearch ? undefined : emptyAction}
         />
       ) : (
         <div className="overflow-x-auto rounded-xl border" aria-busy={busy}>

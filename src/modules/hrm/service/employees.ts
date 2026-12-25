@@ -16,12 +16,14 @@ import {
 } from "@/modules/core";
 import {
   branchExists,
+  branchName,
   countActiveEmployees,
   deleteEmergencyContact,
   departmentExists,
   departmentName,
   designationExists,
   designationTitle,
+  emailTaken,
   employeeName,
   employeeNoTaken,
   findEmployeeInScope,
@@ -68,6 +70,7 @@ const MAX_PAGE_SIZE = 100;
 export type EmployeeSummary = SummaryRow;
 export type EmergencyContact = { id: string; name: string; relationship: string; phone: string };
 export type EmployeeDetail = EmployeeSummary & {
+  branchName: string | null;
   firstName: string;
   lastName: string;
   address: string | null;
@@ -99,6 +102,7 @@ export type HistoryEntry = {
 
 const aad = (tenantId: string, employeeId: string) => `${tenantId}:employee:${employeeId}`;
 const notFound = () => new NotFoundError("Employee not found");
+const emailTakenError = () => new ConflictError("EMPLOYEE_EMAIL_TAKEN", "This email is already used by another employee");
 const fieldError = (field: string, message: string) => new ValidationError({ [field]: [message] });
 
 /** Sensitive columns visible to holders of the permission, or to the employee themself. */
@@ -116,12 +120,13 @@ function requireSensitivePermission(ctx: RequestContext, data: Record<string, un
 
 async function toDetail(tx: Tx, ctx: RequestContext, row: EmployeeRow): Promise<EmployeeDetail> {
   const visible = canSeeSensitive(ctx, row.id);
-  const [dept, desig, mgr, contacts, membership] = await Promise.all([
+  const [dept, desig, mgr, contacts, membership, branch] = await Promise.all([
     row.departmentId ? departmentName(tx, row.departmentId) : null,
     row.designationId ? designationTitle(tx, row.designationId) : null,
     row.managerEmployeeId ? employeeName(tx, row.managerEmployeeId) : null,
     listEmergencyContacts(tx, row.id),
     linkedMembershipId(tx, ctx.tenantId, row.id),
+    row.branchId ? branchName(tx, ctx.tenantId, row.branchId) : null,
   ]);
   return {
     id: row.id,
@@ -134,6 +139,7 @@ async function toDetail(tx: Tx, ctx: RequestContext, row: EmployeeRow): Promise<
     designationId: row.designationId,
     designationTitle: desig,
     branchId: row.branchId,
+    branchName: branch,
     employmentType: row.employmentType,
     status: row.status,
     joinedOn: row.joinedOn,
@@ -261,6 +267,7 @@ export async function createEmployee(ctx: RequestContext, input: unknown, db: Db
       await validateRefs(tx, ctx.tenantId, data);
       if (data.managerEmployeeId) await validateManager(tx, ctx.tenantId, data.managerEmployeeId);
       if (data.nic && (await nicTaken(tx, data.nic))) throw new ConflictError("NIC_TAKEN", "This NIC is already registered");
+      if (data.email && (await emailTaken(tx, data.email))) throw emailTakenError();
 
       let employeeNo = data.employeeNo;
       if (employeeNo) {
@@ -372,6 +379,9 @@ export async function updateEmployee(
         await validateManager(tx, ctx.tenantId, patch.managerEmployeeId, id);
       }
       if (patch.nic && (await nicTaken(tx, patch.nic, id))) throw new ConflictError("NIC_TAKEN", "This NIC is already registered");
+      if (patch.email && patch.email.toLowerCase() !== before.email?.toLowerCase() && (await emailTaken(tx, patch.email, id))) {
+        throw emailTakenError();
+      }
 
       const { bankAccountNo, ...plain } = patch;
       const set: Record<string, unknown> = { ...plain };

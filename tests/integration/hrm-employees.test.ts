@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { newId } from "@/lib/ids";
 import { decryptField } from "@/lib/crypto";
-import { auditLogs, outboxEvents } from "@/modules/core/db/schema";
+import { auditLogs, branches, outboxEvents } from "@/modules/core/db/schema";
 import { seedCatalogs } from "@/modules/core/tenancy/seed";
 import { employees } from "@/modules/hrm/db/schema";
 import {
@@ -47,6 +47,37 @@ describe("hrm employees service", () => {
   });
   const rawRow = (tenantId: string, id: string) =>
     asTenant(t.migratorDb, tenantId, async (tx) => (await tx.select().from(employees).where(eq(employees.id, id)))[0]!);
+
+  it("enforces case-insensitive email uniqueness on create and update", async () => {
+    const tenantId = await newTenant();
+    const ctx = await ctxWithHrm(t, tenantId, ALL);
+    const a = await createEmployee(ctx, person({ email: "dup@x.test" }), t.appDb);
+    const err = await rejection(createEmployee(ctx, person({ firstName: "Bob", email: "DUP@x.test" }), t.appDb));
+    expect(err).toBeInstanceOf(ConflictError);
+    expect((err as ConflictError).code).toBe("EMPLOYEE_EMAIL_TAKEN");
+    const b = await createEmployee(ctx, person({ firstName: "Bob", email: "bob@x.test" }), t.appDb);
+    const err2 = await rejection(updateEmployee(ctx, b.id, { email: "Dup@X.test" }, {}, t.appDb));
+    expect((err2 as ConflictError).code).toBe("EMPLOYEE_EMAIL_TAKEN");
+    // own email (any case) and clearing it are fine; an unrelated edit never re-checks
+    await updateEmployee(ctx, a.id, { email: "DUP@x.test" }, {}, t.appDb);
+    await updateEmployee(ctx, b.id, { email: null }, {}, t.appDb);
+    // concurrent creates with the same email: exactly one wins
+    const res = await Promise.allSettled([
+      createEmployee(ctx, person({ firstName: "C1", email: "race@x.test" }), t.appDb),
+      createEmployee(ctx, person({ firstName: "C2", email: "race@x.test" }), t.appDb),
+    ]);
+    expect(res.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+  });
+
+  it("detail carries the branch name", async () => {
+    const tenantId = await newTenant();
+    const ctx = await ctxWithHrm(t, tenantId, ALL);
+    const branchId = newId();
+    await asTenant(t.migratorDb, tenantId, (tx) => tx.insert(branches).values({ id: branchId, tenantId, name: "Kandy Branch" }));
+    const e = await createEmployee(ctx, person({ branchId }), t.appDb);
+    expect(e.branchName).toBe("Kandy Branch");
+    expect((await createEmployee(ctx, person({ firstName: "Nob" }), t.appDb)).branchName).toBeNull();
+  });
 
   it("requires module + permission", async () => {
     const tenantId = await newTenant();

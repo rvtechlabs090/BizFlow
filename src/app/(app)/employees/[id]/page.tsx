@@ -142,6 +142,7 @@ export default async function EmployeePage({ params }: { params: Promise<{ id: s
                   <span>{e.employeeNo}</span>
                   <span>{e.designationTitle ?? "No designation"}</span>
                   <span>{e.departmentName ?? "No department"}</span>
+                  <span>{e.branchName ?? "No branch"}</span>
                   <Badge variant={e.status === "active" ? "default" : e.status === "on_notice" ? "secondary" : "outline"}>
                     {humanize(e.status)}
                   </Badge>

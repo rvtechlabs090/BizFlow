@@ -96,6 +96,7 @@ export default async function EmployeesPage({
           emptyDescription={
             filtered ? "Try different filters." : "Add your first employee to start building your people records."
           }
+          keepEmptyActionOnSearch={filtered}
           emptyAction={
             filtered ? (
               <Link href="/employees" className={buttonVariants({ variant: "outline" })}>

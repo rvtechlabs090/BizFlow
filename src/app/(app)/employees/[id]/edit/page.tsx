@@ -39,7 +39,7 @@ export default async function EditEmployeePage({ params }: { params: Promise<{ i
           </h1>
           <EmployeeForm
             options={{ ...pickers, managers, canSensitive }}
-            current={{ departmentName: e.departmentName, designationTitle: e.designationTitle, managerName: e.managerName }}
+            current={{ departmentName: e.departmentName, designationTitle: e.designationTitle, branchName: e.branchName, managerName: e.managerName }}
             employee={{
               id: e.id,
               employeeNo: e.employeeNo,

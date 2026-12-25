@@ -192,6 +192,22 @@ export async function branchExists(tx: Tx, tenantId: string, id: string): Promis
   return r.rows.length > 0;
 }
 
+export async function branchName(tx: Tx, tenantId: string, id: string): Promise<string | null> {
+  const r = await tx.execute(sql`select name from branches where tenant_id = ${tenantId} and id = ${id} limit 1`);
+  const name = (r.rows[0] as { name?: unknown } | undefined)?.name;
+  return typeof name === "string" ? name : null;
+}
+
+/** Case-insensitive email lookup (the same rule the import applies). */
+export async function emailTaken(tx: Tx, email: string, exceptId?: string): Promise<boolean> {
+  const [r] = await tx
+    .select({ id: employees.id })
+    .from(employees)
+    .where(and(sql`lower(${employees.email}) = lower(${email})`, exceptId ? ne(employees.id, exceptId) : undefined))
+    .limit(1);
+  return !!r;
+}
+
 export async function isActiveEmployee(tx: Tx, id: string): Promise<boolean> {
   const [r] = await tx
     .select({ id: employees.id })

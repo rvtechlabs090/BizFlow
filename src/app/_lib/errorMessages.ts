@@ -25,6 +25,7 @@ const MESSAGES: Readonly<Record<string, string>> = {
   CREATE_BUSINESS_RATE_LIMITED: "You have created too many businesses recently. Please try again tomorrow.",
   PERMISSION_DENIED: "You do not have permission to do that.",
   EMPLOYEE_NO_TAKEN: "This employee number is already in use.",
+  EMPLOYEE_EMAIL_TAKEN: "Another employee already uses this email address.",
   NIC_TAKEN: "An employee with this NIC already exists.",
   EMPLOYEE_EXITED: "This employee has left, so the record can no longer be edited.",
   MANAGER_DEPTH: "That manager choice would make the reporting chain longer than 20 levels.",

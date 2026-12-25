@@ -17,6 +17,7 @@ export type EmployeeFormOptions = {
 export type CurrentLabels = {
   departmentName: string | null;
   designationTitle: string | null;
+  branchName: string | null;
   managerName: string | null;
 };
 
@@ -125,7 +126,7 @@ export function EmployeeForm({
             name="branchId"
             label="Branch"
             defaultValue={employee?.branchId ?? ""}
-            options={[none("None"), ...withCurrent(options.branches.map((b) => ({ value: b.id, label: b.name })), employee?.branchId, "Current branch (unchanged)")]}
+            options={[none("None"), ...withCurrent(options.branches.map((b) => ({ value: b.id, label: b.name })), employee?.branchId, current?.branchName ?? "Current branch (unchanged)")]}
           />
           <SelectField
             name="managerEmployeeId"
