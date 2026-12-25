@@ -11,9 +11,11 @@ import {
   updateHolidayRow,
   type HolidayRow,
 } from "../repo/holidayRepo";
+import { tenantTimezone } from "../repo/employeeRepo";
 import { lockTenantScope } from "../repo/lock";
 import { FIXED_HOLIDAY_TEMPLATE, holidayCreateSchema, holidayPatchSchema, holidayYearSchema } from "../validation/holidaySchemas";
 import { parseOrThrow } from "../validation/orgSchemas";
+import { todayIn } from "./dates";
 
 export type Holiday = HolidayRow;
 
@@ -64,7 +66,7 @@ export async function updateHoliday(ctx: RequestContext, id: string, input: unkn
       const before = await findHolidayRow(tx, id);
       if (!before) throw new NotFoundError("Holiday not found");
       if (await holidayExists(tx, patch.date ?? before.date, patch.name ?? before.name, id)) throw exists();
-      await updateHolidayRow(tx, id, patch);
+      await updateHolidayRow(tx, ctx.tenantId, id, patch);
       const row = (await findHolidayRow(tx, id))!;
       await recordAudit(tx, ctx, {
         action: "holiday.updated",
@@ -89,7 +91,7 @@ export async function deleteHoliday(ctx: RequestContext, id: string, db: Db = ge
       await lockTenantScope(tx, ctx.tenantId, "holidays");
       const before = await findHolidayRow(tx, id);
       if (!before) throw new NotFoundError("Holiday not found");
-      await deleteHolidayRow(tx, id);
+      await deleteHolidayRow(tx, ctx.tenantId, id);
       await recordAudit(tx, ctx, { action: "holiday.deleted", entityType: "holiday", entityId: id, before: audited(before) });
     },
     db,
@@ -122,4 +124,11 @@ export async function seedHolidayTemplate(ctx: RequestContext, year: number, db:
     },
     db,
   );
+}
+
+/** Needs `hrm.holiday.read`. The current calendar year in the tenant's time zone (default for the calendar page). */
+export async function currentHolidayYear(ctx: RequestContext, db: Db = getAppDb()): Promise<number> {
+  guard(ctx, "hrm.holiday.read");
+  const today = await withTenant(ctx.tenantId, async (tx) => todayIn(await tenantTimezone(tx, ctx.tenantId)), db);
+  return Number(today.slice(0, 4));
 }

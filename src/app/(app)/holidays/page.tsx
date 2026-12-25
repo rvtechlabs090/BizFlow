@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { assertModule, assertPermission } from "@/modules/core";
-import { listHolidays } from "@/modules/hrm";
+import { currentHolidayYear, listHolidays } from "@/modules/hrm";
 import { orForbidden } from "../../_lib/forbidden";
 import { firstParam } from "../../_lib/form";
 import { getCtxOrRedirect } from "../../_lib/getCtxOrRedirect";
@@ -17,9 +17,9 @@ export const metadata: Metadata = { title: "Holidays" };
 const typeLabel = new Map(HOLIDAY_TYPE_OPTIONS.map((o) => [o.value, o.label]));
 const weekday = new Intl.DateTimeFormat("en-GB", { weekday: "long", timeZone: "UTC" });
 
-function parseYear(raw: string | undefined): number {
+function parseYear(raw: string | undefined, fallback: number): number {
   const n = Number(raw);
-  return Number.isInteger(n) && n >= 2000 && n <= 2100 ? n : new Date().getFullYear();
+  return Number.isInteger(n) && n >= 2000 && n <= 2100 ? n : fallback;
 }
 
 export default async function HolidaysPage({
@@ -32,7 +32,7 @@ export default async function HolidaysPage({
     assertModule(ctx, "hrm");
     assertPermission(ctx, "hrm.holiday.read");
     const canManage = ctx.permissions.has("hrm.holiday.manage");
-    const year = parseYear(firstParam((await searchParams).year));
+    const year = parseYear(firstParam((await searchParams).year), await currentHolidayYear(ctx));
     const holidays = await listHolidays(ctx, year);
     return (
       <section className="grid gap-4" aria-labelledby="holidays-heading">

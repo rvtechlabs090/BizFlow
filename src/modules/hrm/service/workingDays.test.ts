@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ValidationError } from "@/lib/errors";
+import { holidayCreateSchema, holidayPatchSchema, holidayTypes } from "../validation/holidaySchemas";
 import { countWorkingDays, isoWeekday, isWorkingDay, parseIsoDate } from "./workingDays";
 
 const none = new Set<string>();
@@ -64,5 +65,35 @@ describe("countWorkingDays", () => {
   });
   it("rejects impossible dates", () => {
     expect(() => countWorkingDays({ from: "2026-02-30", to: "2026-03-02" }, off, none)).toThrow(ValidationError);
+  });
+  it("accepts exactly 400 days and rejects 401", () => {
+    expect(countWorkingDays({ from: "2026-01-01", to: "2027-02-04" }, [], none)).toBe(400);
+    expect(() => countWorkingDays({ from: "2026-01-01", to: "2027-02-05" }, [], none)).toThrow(ValidationError);
+  });
+  it("handles degenerate weekly-off lists", () => {
+    expect(countWorkingDays({ from: "2026-12-21", to: "2026-12-27" }, [1, 2, 3, 4, 5, 6, 7], none)).toBe(0);
+    expect(countWorkingDays({ from: "2026-12-21", to: "2026-12-27" }, [], none)).toBe(7);
+    expect(countWorkingDays({ from: "2026-12-21", to: "2026-12-27" }, [7, 6, 6, 7], none)).toBe(5);
+  });
+  it("treats a weekly-off holiday as off in isWorkingDay", () => {
+    expect(isWorkingDay("2026-12-26", off, new Set(["2026-12-26"]))).toBe(false);
+  });
+});
+
+describe("holiday schemas", () => {
+  it("has the same types as the UI options", async () => {
+    const { HOLIDAY_TYPE_OPTIONS } = await import("../../../app/(app)/holidays/holidayTypes");
+    expect(HOLIDAY_TYPE_OPTIONS.map((o) => o.value)).toEqual([...holidayTypes]);
+  });
+  it("bounds the year to 2000..2100", () => {
+    const ok = { date: "2026-01-01", name: "X", type: "public" };
+    expect(holidayCreateSchema.safeParse(ok).success).toBe(true);
+    expect(holidayCreateSchema.safeParse({ ...ok, date: "1999-12-31" }).success).toBe(false);
+    expect(holidayCreateSchema.safeParse({ ...ok, date: "2101-01-01" }).success).toBe(false);
+  });
+  it("rejects a patch with only undefined values", () => {
+    expect(holidayPatchSchema.safeParse({ name: undefined }).success).toBe(false);
+    expect(holidayPatchSchema.safeParse({}).success).toBe(false);
+    expect(holidayPatchSchema.safeParse({ name: "Y" }).success).toBe(true);
   });
 });

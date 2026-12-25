@@ -1,26 +1,12 @@
 import { ValidationError } from "@/lib/errors";
 import type { Tx } from "@/modules/core";
+import { parseIsoDate } from "../validation/dates";
 import { loadHolidayDatesInRange, loadWeeklyOffDays } from "../repo/holidayRepo";
 
 /** Longest range the calculators accept (a leave request may not span two years anyway). */
 export const MAX_RANGE_DAYS = 400;
+export { parseIsoDate };
 const DAY_MS = 86_400_000;
-const ISO = /^(\d{4})-(\d{2})-(\d{2})$/;
-
-/** Parses `YYYY-MM-DD` as a UTC day number; rejects malformed and impossible dates. No time-zone involved. */
-export function parseIsoDate(iso: string, field = "date"): number {
-  const m = ISO.exec(iso);
-  if (!m) throw new ValidationError({ [field]: ["Enter a valid date (YYYY-MM-DD)"] });
-  const y = Number(m[1]);
-  const mo = Number(m[2]);
-  const d = Number(m[3]);
-  const ms = Date.UTC(y, mo - 1, d);
-  const back = new Date(ms);
-  if (back.getUTCFullYear() !== y || back.getUTCMonth() !== mo - 1 || back.getUTCDate() !== d) {
-    throw new ValidationError({ [field]: ["Enter a valid date (YYYY-MM-DD)"] });
-  }
-  return ms;
-}
 
 /** ISO weekday of an ISO date: 1=Mon .. 7=Sun (computed in UTC). */
 export function isoWeekday(iso: string): number {
@@ -61,8 +47,7 @@ export function countWorkingDays(
 
 /** Loads the tenant's weekly-off days and holidays in range (one query each) and counts. Call inside `withTenant`. */
 export async function workingDaysFor(tx: Tx, tenantId: string, from: string, to: string, half = false): Promise<number> {
-  parseIsoDate(from, "fromDate");
-  parseIsoDate(to, "toDate");
+  countWorkingDays({ from, to }, [], new Set(), half); // validates dates, order, span and half-day shape before any query
   const [off, holidays] = await Promise.all([loadWeeklyOffDays(tx, tenantId), loadHolidayDatesInRange(tx, from, to)]);
   return countWorkingDays({ from, to }, off, holidays, half);
 }

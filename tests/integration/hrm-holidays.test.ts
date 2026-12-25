@@ -5,11 +5,11 @@ import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { auditLogs } from "@/modules/core/db/schema";
 import { seedCatalogs } from "@/modules/core/tenancy/seed";
 import type { RequestContext } from "@/modules/core/tenancy/context";
-import { hrmSettings } from "@/modules/hrm/db/schema";
+import { holidays, hrmSettings } from "@/modules/hrm/db/schema";
 import * as hol from "@/modules/hrm/service/holidays";
 import { workingDaysFor } from "@/modules/hrm/service/workingDays";
 import { withTenant } from "@/modules/core";
-import { asTenant, createTestDatabase, rejection, type TestDatabase } from "./helpers/db";
+import { asTenant, createTestDatabase, pgConstraint, rejection, type TestDatabase } from "./helpers/db";
 import { ctxFor, ctxWithPermissions, provisionWithOwner } from "./helpers/ctx";
 
 let t: TestDatabase;
@@ -130,5 +130,54 @@ describe("hrm holidays", () => {
     expect(await wd(ctxA, "2036-06-16", "2036-06-21")).toBe(6);
     // Tenant B unaffected by A's settings.
     expect(await wd(ctxB, "2036-06-16", "2036-06-21")).toBe(5);
+  });
+
+  it("stores every type, and the database CHECK refuses an unknown one", async () => {
+    for (const [i, type] of (["public", "mercantile", "poya", "company"] as const).entries()) {
+      await create(ctxA, { date: `2037-01-0${i + 1}`, name: `Type ${type}`, type });
+    }
+    expect((await list(ctxA, 2037)).map((h) => h.type).sort()).toEqual(["company", "mercantile", "poya", "public"]);
+    const err = await rejection(
+      asTenant(t.migratorDb, a.tenantId, (tx) =>
+        tx.insert(holidays).values({ tenantId: a.tenantId, holidayDate: "2037-02-01", name: "Bad", type: "bogus" as never }),
+      ),
+    );
+    expect(pgConstraint(err)).toBe("holidays_type_check");
+  });
+
+  it("rejects a no-op update without an audit row", async () => {
+    const h = await create(ctxA, { date: "2038-01-02", name: "Noop", type: "company" });
+    expect(await rejection(update(ctxA, h.id, { name: undefined }))).toBeInstanceOf(ValidationError);
+    expect(await audits(a.tenantId, "holiday.updated", h.id)).toHaveLength(0);
+  });
+
+  it("a concurrent duplicate create yields one success and HOLIDAY_EXISTS", async () => {
+    const input = { date: "2039-04-04", name: "Race Day", type: "company" };
+    const r = await Promise.allSettled([create(ctxA, input), create(ctxA, input)]);
+    expect(r.filter((x) => x.status === "fulfilled")).toHaveLength(1);
+    const failed = r.find((x) => x.status === "rejected") as PromiseRejectedResult;
+    expect(failed.reason).toMatchObject({ code: "HOLIDAY_EXISTS" });
+    expect(await list(ctxA, 2039)).toHaveLength(1);
+  });
+
+  it("seeds per tenant without touching another tenant", async () => {
+    expect(await seed(ctxA, 2040)).toEqual({ created: 3 });
+    expect(await list(ctxB, 2040)).toEqual([]);
+    expect(await seed(ctxB, 2040)).toEqual({ created: 3 });
+    expect(await list(ctxA, 2040)).toHaveLength(3);
+  });
+
+  it("workingDaysFor rejects a bad range before querying", async () => {
+    const wd = (from: string, to: string) =>
+      withTenant(ctxA.tenantId, (tx) => workingDaysFor(tx, ctxA.tenantId, from, to), t.appDb);
+    expect(await rejection(wd("2036-06-10", "2036-06-09"))).toBeInstanceOf(ValidationError);
+    expect(await rejection(wd("2036-01-01", "2037-06-01"))).toBeInstanceOf(ValidationError);
+  });
+
+  it("currentHolidayYear returns a plausible year for readers only", async () => {
+    const reader = await ctxWithPermissions(t, a.tenantId, ["hrm.holiday.read"]);
+    expect(await hol.currentHolidayYear(reader, t.appDb)).toBeGreaterThanOrEqual(2026);
+    const none = await ctxWithPermissions(t, a.tenantId, ["hrm.holiday.manage"]);
+    expect(await rejection(hol.currentHolidayYear(none, t.appDb))).toBeInstanceOf(ForbiddenError);
   });
 });

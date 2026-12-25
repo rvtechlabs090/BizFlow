@@ -66,6 +66,7 @@ export async function insertHolidayIfAbsent(
 
 export async function updateHolidayRow(
   tx: Tx,
+  tenantId: string,
   id: string,
   patch: { date?: string; name?: string; type?: HolidayRow["type"] },
 ): Promise<void> {
@@ -77,11 +78,11 @@ export async function updateHolidayRow(
       ...(patch.type !== undefined ? { type: patch.type } : {}),
       updatedAt: new Date(),
     })
-    .where(eq(holidays.id, id));
+    .where(and(eq(holidays.tenantId, tenantId), eq(holidays.id, id)));
 }
 
-export async function deleteHolidayRow(tx: Tx, id: string): Promise<void> {
-  await tx.delete(holidays).where(eq(holidays.id, id));
+export async function deleteHolidayRow(tx: Tx, tenantId: string, id: string): Promise<void> {
+  await tx.delete(holidays).where(and(eq(holidays.tenantId, tenantId), eq(holidays.id, id)));
 }
 
 /** Holiday dates in `from..to` inclusive (one query). */

@@ -80,6 +80,7 @@ export {
   updateHoliday,
   deleteHoliday,
   seedHolidayTemplate,
+  currentHolidayYear,
   type Holiday,
 } from "./service/holidays";
 export { countWorkingDays, isWorkingDay, workingDaysFor } from "./service/workingDays";

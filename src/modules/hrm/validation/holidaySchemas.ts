@@ -1,20 +1,20 @@
 import { z } from "zod";
-import { parseIsoDate } from "../service/workingDays";
+import { parseIsoDate } from "./dates";
 
 /** Mirrors the `holidays.type` CHECK (schema/holidays.ts). */
-const holidayTypes = ["public", "mercantile", "poya", "company"] as const;
+export const holidayTypes = ["public", "mercantile", "poya", "company"] as const;
 
 const isoDate = z
   .string()
   .trim()
   .refine((v) => {
     try {
-      parseIsoDate(v);
-      return true;
+      const y = new Date(parseIsoDate(v)).getUTCFullYear();
+      return y >= 2000 && y <= 2100;
     } catch {
       return false;
     }
-  }, "Enter a valid date");
+  }, "Enter a valid date between 2000 and 2100");
 
 const fields = {
   date: isoDate,
@@ -26,7 +26,7 @@ export const holidayCreateSchema = z.strictObject(fields);
 export const holidayPatchSchema = z
   .strictObject(fields)
   .partial()
-  .refine((v) => Object.keys(v).length > 0, "Nothing to update");
+  .refine((v) => Object.values(v).some((x) => x !== undefined), "Nothing to update");
 
 export const holidayYearSchema = z.number().int("Enter a valid year").min(2000, "Enter a valid year").max(2100, "Enter a valid year");
 

@@ -22,7 +22,7 @@ export function HolidayDialog({ holiday, defaultYear }: { holiday?: Editing; def
         variant={editing ? "outline" : "default"}
         size={editing ? "sm" : "default"}
         onClick={() => setOpen(true)}
-        aria-label={editing ? `Edit ${holiday.name}` : undefined}
+        aria-label={holiday ? `Edit ${holiday.name}` : undefined}
       >
         {editing ? (
           "Edit"
@@ -45,7 +45,7 @@ export function HolidayDialog({ holiday, defaultYear }: { holiday?: Editing; def
             action={editing ? updateHolidayAction : createHolidayAction}
             submitLabel={editing ? "Save holiday" : "Add holiday"}
             pendingLabel="Saving..."
-            hidden={editing ? { holidayId: holiday.id } : undefined}
+            hidden={holiday ? { holidayId: holiday.id } : undefined}
             onSuccess={() => {
               toast.success(editing ? "Holiday updated" : "Holiday added");
               setOpen(false);
