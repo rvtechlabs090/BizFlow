@@ -132,3 +132,8 @@ export {
 export { previewLeaveYear, openLeaveYear, type LeaveYearPreview, type LeaveYearResult } from "./service/leaveBalances";
 export { registerHrmEventHandlers } from "./service/leaveHandlers";
 // --- end Leave year and events ---
+// --- Reports (Phase 2B Task 8) ---
+export { getReport, REPORT_DEFS, REPORT_MAX_ROWS, type Report, type ReportColumn } from "./service/reports";
+export { toCsv, sanitizeCsvCell, type CsvColumn } from "./service/csv";
+export { REPORT_NAMES, isReportName, type ReportName } from "./validation/reportSchemas";
+// --- end Reports ---

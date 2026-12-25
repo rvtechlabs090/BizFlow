@@ -175,3 +175,4 @@ Audit actions: `department.created/updated/deleted`, `designation.created/update
 - The enricher/permission cache is per process with a 60 s TTL: a department-head change reaches other instances after the TTL.
 - Direct reports of an exiting manager are not reassigned automatically.
 - Events are published but not consumed (Phase 2B).
+- HR reports: filtering a report by a department outside the viewer's scope returns an empty report (not 404), like the employee list; CSV exports over 10 000 rows are refused with `REPORT_TOO_LARGE` (HTTP 400).
