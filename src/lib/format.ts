@@ -11,8 +11,8 @@ export const formatDate = (d: Date): string => dateOnly.format(d);
 
 const lkr = new Intl.NumberFormat("en-LK", { style: "currency", currency: "LKR" });
 
-/** Formats an amount as LKR; "—" when it is not a finite number. */
+/** Formats an amount as LKR; "â€”" when it is not a finite number. */
 export function formatLkr(amount: number | string): string {
   const n = typeof amount === "string" ? (amount.trim() === "" ? NaN : Number(amount)) : amount;
-  return Number.isFinite(n) ? lkr.format(n) : "—";
+  return Number.isFinite(n) ? lkr.format(n) : "â€”";
 }

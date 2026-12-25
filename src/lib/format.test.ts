@@ -29,8 +29,8 @@ describe("formatLkr", () => {
   });
 
   it("returns an em dash for non-numeric input", () => {
-    expect(formatLkr(Number.NaN)).toBe("—");
-    expect(formatLkr("abc")).toBe("—");
-    expect(formatLkr("")).toBe("—");
+    expect(formatLkr(Number.NaN)).toBe("â€”");
+    expect(formatLkr("abc")).toBe("â€”");
+    expect(formatLkr("")).toBe("â€”");
   });
 });
