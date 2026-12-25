@@ -51,3 +51,15 @@ export {
   type EmployeeDocument,
 } from "./service/documents";
 // --- end Photos and documents ---
+// --- Lifecycle (Phase 2A Task 9) ---
+export {
+  startLifecycleCase,
+  toggleChecklistItem,
+  completeLifecycleCase,
+  cancelLifecycleCase,
+  confirmProbation,
+  listLifecycleCases,
+  type LifecycleCase,
+} from "./service/lifecycle";
+export { CHECKLIST_TEMPLATES, type ChecklistItem, type CaseType } from "./validation/lifecycleSchemas";
+// --- end Lifecycle ---

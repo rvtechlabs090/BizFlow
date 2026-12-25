@@ -4,11 +4,16 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import {
   addEmergencyContact,
+  cancelLifecycleCase,
+  completeLifecycleCase,
+  confirmProbation,
   createEmployee,
   deleteDocument,
   removeEmergencyContact,
   removeEmployeePhoto,
   setEmployeePhoto,
+  startLifecycleCase,
+  toggleChecklistItem,
   updateEmployee,
   uploadDocument,
 } from "@/modules/hrm";
@@ -202,3 +207,89 @@ export async function deleteDocumentAction(employeeId: string, documentId: strin
   return friendlyFailure(r);
 }
 // --- end Photos and documents ---
+
+// --- Lifecycle (Phase 2A Task 9) ---
+export async function startLifecycleCaseAction(_prev: FormState, fd: FormData): Promise<FormState> {
+  const ctx = await getCtxOrRedirect();
+  const employeeId = formString(fd, "employeeId", 64);
+  if (!isUuid(employeeId)) return notFoundFailure();
+  const values = {
+    type: formString(fd, "type", 20).trim(),
+    noticeDate: formString(fd, "noticeDate", 10).trim(),
+    lastWorkingDay: formString(fd, "lastWorkingDay", 10).trim(),
+    reason: formString(fd, "reason", 1000).trim(),
+  };
+  const r = await runAction(
+    async () => {
+      await startLifecycleCase(ctx, employeeId, values);
+    },
+    { values, message: "Case started." },
+  );
+  if (r.ok) revalidatePath(`/employees/${employeeId}`);
+  return friendlyFailure(r);
+}
+
+export async function toggleChecklistItemAction(
+  employeeId: string,
+  caseId: string,
+  itemKey: string,
+  done: boolean,
+): Promise<ActionResult> {
+  const ctx = await getCtxOrRedirect();
+  const eid = String(employeeId).slice(0, 64);
+  if (!isUuid(eid) || !isUuid(caseId)) return notFoundFailure();
+  const r = await runAction<undefined>(async () => {
+    await toggleChecklistItem(ctx, caseId, String(itemKey).slice(0, 64), done === true);
+  });
+  if (r.ok) revalidatePath(`/employees/${eid}`);
+  return friendlyFailure(r);
+}
+
+/** Called from a ConfirmDialog (client). `exitStatus` only applies to a resignation. */
+export async function completeLifecycleCaseAction(
+  employeeId: string,
+  caseId: string,
+  exitStatus?: string,
+): Promise<ActionResult> {
+  const ctx = await getCtxOrRedirect();
+  const eid = String(employeeId).slice(0, 64);
+  if (!isUuid(eid) || !isUuid(caseId)) return notFoundFailure();
+  const r = await runAction<undefined>(async () => {
+    await completeLifecycleCase(ctx, caseId, exitStatus ? { exitStatus: String(exitStatus).slice(0, 20) } : {});
+  });
+  if (r.ok) {
+    revalidatePath(`/employees/${eid}`);
+    revalidatePath("/employees");
+  }
+  return friendlyFailure(r);
+}
+
+export async function cancelLifecycleCaseAction(employeeId: string, caseId: string): Promise<ActionResult> {
+  const ctx = await getCtxOrRedirect();
+  const eid = String(employeeId).slice(0, 64);
+  if (!isUuid(eid) || !isUuid(caseId)) return notFoundFailure();
+  const r = await runAction<undefined>(async () => {
+    await cancelLifecycleCase(ctx, caseId);
+  });
+  if (r.ok) {
+    revalidatePath(`/employees/${eid}`);
+    revalidatePath("/employees");
+  }
+  return friendlyFailure(r);
+}
+
+export async function confirmProbationAction(_prev: FormState, fd: FormData): Promise<FormState> {
+  const ctx = await getCtxOrRedirect();
+  const employeeId = formString(fd, "employeeId", 64);
+  if (!isUuid(employeeId)) return notFoundFailure();
+  const values = { confirmedOn: formString(fd, "confirmedOn", 10).trim() };
+  const r = await runAction(
+    async () => {
+      await confirmProbation(ctx, employeeId, values);
+    },
+    { values, message: "Probation confirmed." },
+  );
+  if (r.ok) revalidatePath(`/employees/${employeeId}`);
+  return friendlyFailure(r);
+}
+// --- end Lifecycle ---

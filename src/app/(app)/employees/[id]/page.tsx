@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import { NotFoundError } from "@/lib/errors";
 import { assertModule, assertPermission } from "@/modules/core";
-import { getEmployee, listDocuments, listEmploymentHistory, type EmployeeDetail } from "@/modules/hrm";
+import { getEmployee, listDocuments, listEmploymentHistory, listLifecycleCases, type EmployeeDetail, type LifecycleCase } from "@/modules/hrm";
 import { orForbidden } from "../../../_lib/forbidden";
 import { getCtxOrRedirect } from "../../../_lib/getCtxOrRedirect";
 import { Documents } from "./_components/Documents";
@@ -15,6 +15,7 @@ import { PhotoUpload } from "./_components/PhotoUpload";
 import { EmergencyContacts } from "../_components/EmergencyContacts";
 import { HistoryList } from "../_components/HistoryList";
 import { formatIsoDate, humanize, isUuid, maskAccount } from "../_components/helpers";
+import { Lifecycle } from "./_components/Lifecycle";
 
 export const metadata: Metadata = { title: "Employee" };
 
@@ -94,6 +95,15 @@ export default async function EmployeePage({ params }: { params: Promise<{ id: s
         (docScope === "branch" && !!e.branchId && !!ctx.branchIds?.includes(e.branchId)) ||
         (docScope === "own" && ctx.employeeId === e.id);
       const exited = EXITED.includes(e.status);
+      // Lifecycle read scope may be narrower than employee read scope: hide the section, never 404 the page.
+      let cases: LifecycleCase[] | null = null;
+      if (ctx.permissions.has("hrm.lifecycle.read")) {
+        try {
+          cases = await listLifecycleCases(ctx, id);
+        } catch (err) {
+          if (!(err instanceof NotFoundError)) throw err;
+        }
+      }
       const canUpdate = ctx.permissions.has("hrm.employee.update");
       const initials = `${e.firstName.charAt(0)}${e.lastName.charAt(0)}`.toUpperCase();
       return (
@@ -174,7 +184,21 @@ export default async function EmployeePage({ params }: { params: Promise<{ id: s
           ) : null}
           {/* end Photos and documents */}
 
-          {/* Later tasks append sections here as components: Photo and documents, Lifecycle, Login access. */}
+          {cases && (
+            <Section id="lifecycle" title="Lifecycle">
+              <Lifecycle
+                employeeId={e.id}
+                status={e.status}
+                employmentType={e.employmentType}
+                joinedOn={e.joinedOn}
+                linkedMembership={e.linkedMembershipId !== null}
+                cases={cases.map((c) => ({ ...c, completedAt: c.completedAt ? c.completedAt.toISOString() : null, createdAt: c.createdAt.toISOString() }))}
+                canManage={ctx.permissions.has("hrm.lifecycle.manage")}
+              />
+            </Section>
+          )}
+
+          {/* Later tasks append sections here as components: Login access. */}
         </article>
       );
     });
