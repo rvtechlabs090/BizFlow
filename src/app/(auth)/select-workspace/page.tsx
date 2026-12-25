@@ -4,11 +4,18 @@ import { AuthHeading } from "@/components/forms/AuthCard";
 import { Button } from "@/components/ui/button";
 import { getAppDb, getSessionInfo } from "@/modules/core";
 import { logoutAction, switchWorkspaceFormAction } from "../../_actions/session";
+import { firstParam } from "../../_lib/form";
+import { safeReturnPath } from "../../_lib/loginRedirect";
 import { getSessionToken } from "../../_lib/session";
 
 export const metadata: Metadata = { title: "Choose a workspace" };
 
-export default async function SelectWorkspacePage() {
+export default async function SelectWorkspacePage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const next = safeReturnPath(firstParam((await searchParams).next));
   const info = await getSessionInfo(getAppDb(), await getSessionToken());
   if (!info) redirect("/login");
   if (info.workspaces.length === 0) redirect("/onboarding");
@@ -20,6 +27,7 @@ export default async function SelectWorkspacePage() {
           <li key={w.tenantId}>
             <form action={switchWorkspaceFormAction}>
               <input type="hidden" name="tenantId" value={w.tenantId} />
+              {next && <input type="hidden" name="next" value={next} />}
               <Button type="submit" variant="outline" size="lg" className="w-full justify-start">
                 {w.tenantName}
               </Button>

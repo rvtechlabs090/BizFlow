@@ -12,6 +12,9 @@ export function proxy(request: NextRequest) {
 
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set("x-nonce", nonce);
+  // Overwritten on every request (never trusted from the client): lets server code build a safe
+  // `?next=` return path for unauthenticated deep links.
+  requestHeaders.set("x-pathname", `${request.nextUrl.pathname}${request.nextUrl.search}`);
   requestHeaders.set("Content-Security-Policy", headers["Content-Security-Policy"]!);
 
   const response = NextResponse.next({ request: { headers: requestHeaders } });

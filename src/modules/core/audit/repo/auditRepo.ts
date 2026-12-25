@@ -1,6 +1,6 @@
 import { and, count, desc, eq, gte, lt, sql } from "drizzle-orm";
 import type { Db, Tx } from "../../db/client";
-import { auditLogs, outboxEvents, platformAuditLogs, users } from "../../db/schema";
+import { auditLogs, outboxEvents, platformAdmins, platformAuditLogs, users } from "../../db/schema";
 
 export type AuditRow = typeof auditLogs.$inferInsert;
 export type PlatformAuditRow = typeof platformAuditLogs.$inferInsert;
@@ -20,6 +20,16 @@ export async function insertOutboxEvent(
   await tx.insert(outboxEvents).values(row);
 }
 
+/** Shown instead of the name of a platform admin acting inside a tenant (support access). */
+export const PLATFORM_SUPPORT_ACTOR = "BizOS Support";
+
+/**
+ * Actor display name for tenant-facing audit views: platform admins (any `platform_admins` row)
+ * are masked as "BizOS Support"; requires a left join of `platform_admins` on the actor id.
+ */
+export const maskedActorName = () =>
+  sql<string | null>`case when ${platformAdmins.userId} is not null then ${PLATFORM_SUPPORT_ACTOR} else ${users.name} end`;
+
 export type AuditLogFilter = {
   action?: string;
   from?: Date;
@@ -38,7 +48,7 @@ function auditWhere(f: AuditLogFilter) {
   return conds.length ? and(...conds) : undefined;
 }
 
-/** Tenant-scoped (RLS on audit_logs). `users` is global; only the display name is joined. */
+/** Tenant-scoped (RLS on audit_logs). `users`/`platform_admins` are global; only the (masked) display name is joined. */
 export async function pageAuditLogs(
   tx: Tx,
   f: AuditLogFilter & { limit: number; offset: number },
@@ -49,7 +59,7 @@ export async function pageAuditLogs(
     .select({
       id: auditLogs.id,
       at: auditLogs.at,
-      actorName: users.name,
+      actorName: maskedActorName(),
       action: auditLogs.action,
       entityType: auditLogs.entityType,
       entityId: auditLogs.entityId,
@@ -58,6 +68,7 @@ export async function pageAuditLogs(
     })
     .from(auditLogs)
     .leftJoin(users, eq(users.id, auditLogs.actorUserId))
+    .leftJoin(platformAdmins, eq(platformAdmins.userId, auditLogs.actorUserId))
     .where(where)
     .orderBy(desc(auditLogs.at), desc(auditLogs.id))
     .limit(f.limit)

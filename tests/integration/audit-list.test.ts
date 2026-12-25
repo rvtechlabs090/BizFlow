@@ -6,7 +6,8 @@ import { withTenant } from "@/modules/core/tenancy/withTenant";
 import { seedCatalogs } from "@/modules/core/tenancy/seed";
 import type { RequestContext } from "@/modules/core/tenancy/context";
 import { createTestDatabase, rejection, type TestDatabase } from "./helpers/db";
-import { ctxFor, ctxWithPermissions, provisionWithOwner } from "./helpers/ctx";
+import { platformAdmins } from "@/modules/core/db/schema";
+import { ctxFor, ctxWithPermissions, mkUser, provisionWithOwner } from "./helpers/ctx";
 
 describe("listAuditLogs", () => {
   let t: TestDatabase;
@@ -108,5 +109,19 @@ describe("listAuditLogs", () => {
     const narrowed: RequestContext = { ...reader, permissions: own };
     expect((await listAuditLogs(narrowed, { page: 1, pageSize: 50 }, t.appDb)).total).toBe(0);
     expect((await listAuditLogs(reader, { page: 1, pageSize: 50 }, t.appDb)).total).toBeGreaterThan(0);
+  });
+
+  it("masks platform-admin actors as BizOS Support", async () => {
+    const adminId = await mkUser(t, "Secret Support Person");
+    await t.migratorDb.insert(platformAdmins).values({ userId: adminId, platformRole: "support" });
+    await withTenant(
+      a.tenantId,
+      (tx) => recordAudit(tx, { ...ctxA, userId: adminId }, { action: "support.touch", entityType: "thing" }),
+      t.appDb,
+    );
+    const r = await listAuditLogs(ctxA, { page: 1, pageSize: 10, action: "support.touch" }, t.appDb);
+    expect(r.rows).toHaveLength(1);
+    expect(r.rows[0]!.actorName).toBe("BizOS Support");
+    expect(JSON.stringify(r)).not.toContain("Secret Support Person");
   });
 });

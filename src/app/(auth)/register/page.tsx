@@ -2,11 +2,13 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { ActionForm, FormField } from "@/components/forms/ActionForm";
 import { AuthHeading, Notice } from "@/components/forms/AuthCard";
+import { redirectIfAuthenticated } from "../../_lib/landing";
 import { registerAction } from "./actions";
 
 export const metadata: Metadata = { title: "Create account" };
 
-export default function RegisterPage() {
+export default async function RegisterPage() {
+  await redirectIfAuthenticated();
   return (
     <>
       <AuthHeading title="Create your account" description="Start your BizOS trial. You will create your business after verifying your email." />

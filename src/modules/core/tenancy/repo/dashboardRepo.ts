@@ -1,10 +1,12 @@
 import { count, desc, eq } from "drizzle-orm";
+import { maskedActorName } from "../../audit/repo/auditRepo";
 import type { Tx } from "../../db/client";
 import {
   auditLogs,
   memberships,
   modules,
   plans,
+  platformAdmins,
   subscriptions,
   tenants,
   users,
@@ -39,12 +41,13 @@ export async function findLatestSubscription(tx: Tx) {
   return r;
 }
 
-/** Safe fields only: action, actor display name and timestamp (never before/after/ip). */
+/** Safe fields only: action, actor display name (platform admins masked) and timestamp (never before/after/ip). */
 export async function listRecentAudit(tx: Tx, limit: number) {
   return tx
-    .select({ action: auditLogs.action, actorName: users.name, at: auditLogs.at })
+    .select({ action: auditLogs.action, actorName: maskedActorName(), at: auditLogs.at })
     .from(auditLogs)
     .leftJoin(users, eq(users.id, auditLogs.actorUserId))
+    .leftJoin(platformAdmins, eq(platformAdmins.userId, auditLogs.actorUserId))
     .orderBy(desc(auditLogs.at), desc(auditLogs.id))
     .limit(limit);
 }

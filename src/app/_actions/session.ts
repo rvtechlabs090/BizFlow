@@ -5,6 +5,7 @@ import { z } from "zod";
 import { getAppDb, getSessionInfo, revokeSession, setActiveTenant } from "@/modules/core";
 import { toActionFailure, type ActionResult } from "../_lib/actionResult";
 import { formString } from "../_lib/form";
+import { safeRedirectTarget } from "../_lib/safeRedirect";
 import { clearSessionCookie, getSessionToken } from "../_lib/session";
 
 /** Revokes the current session, clears the cookie and goes to /login. */
@@ -30,9 +31,9 @@ export async function switchWorkspace(tenantId: string): Promise<ActionResult> {
   try {
     await setActiveTenant(getAppDb(), info.sessionId, parsed.data);
   } catch (err) {
-    const failure = toActionFailure(err);
-    if (!failure) throw err;
-    return { ok: false, message: "You cannot switch to that workspace.", code: failure.code };
+    if (!toActionFailure(err)) throw err;
+    // The internal error code stays server-side.
+    return { ok: false, message: "You cannot switch to that workspace." };
   }
   return { ok: true };
 }
@@ -40,6 +41,6 @@ export async function switchWorkspace(tenantId: string): Promise<ActionResult> {
 /** Form variant for server-rendered pages (/select-workspace, /suspended). */
 export async function switchWorkspaceFormAction(formData: FormData): Promise<void> {
   const r = await switchWorkspace(formString(formData, "tenantId", 64));
-  if (r.ok) redirect("/dashboard");
+  if (r.ok) redirect(safeRedirectTarget(formString(formData, "next", 2048)));
   redirect("/select-workspace");
 }

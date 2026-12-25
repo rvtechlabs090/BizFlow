@@ -3,6 +3,7 @@ import Link from "next/link";
 import { ActionForm, FormField } from "@/components/forms/ActionForm";
 import { AuthHeading, Notice } from "@/components/forms/AuthCard";
 import { firstParam } from "../../_lib/form";
+import { redirectIfAuthenticated } from "../../_lib/landing";
 import { safeRedirectTarget } from "../../_lib/safeRedirect";
 import { loginAction } from "./actions";
 
@@ -15,6 +16,7 @@ export default async function LoginPage({
 }) {
   const sp = await searchParams;
   const next = safeRedirectTarget(firstParam(sp.next), "");
+  await redirectIfAuthenticated(next || undefined);
   const banner = firstParam(sp.verified)
     ? "Your email is verified. Sign in to continue."
     : firstParam(sp.reset)
