@@ -1,15 +1,37 @@
 import type { Metadata } from "next";
+import Link from "next/link";
+import { EmptyState } from "@/components/feedback/EmptyState";
+import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { getCtxOrRedirect } from "../../_lib/getCtxOrRedirect";
+import { visibleSections } from "./_sections";
 
 export const metadata: Metadata = { title: "Settings" };
 
-/** Placeholder navigation target; Part B replaces it with the settings hub and sub-pages. */
 export default async function SettingsPage() {
-  await getCtxOrRedirect();
+  const ctx = await getCtxOrRedirect();
+  const sections = visibleSections(ctx.permissions);
+  if (sections.length === 0) {
+    return (
+      <EmptyState
+        title="No settings available"
+        description="Your role does not include access to any settings. Ask a business owner or administrator if you need it."
+      />
+    );
+  }
   return (
-    <div className="grid gap-2">
-      <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
-      <p className="text-sm text-muted-foreground">Business, users, roles, modules, branches and audit settings are coming next.</p>
-    </div>
+    <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3" aria-label="Settings sections">
+      {sections.map((s) => (
+        <li key={s.key}>
+          <Link href={s.href} className="block rounded-xl outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
+            <Card className="h-full transition-colors hover:bg-muted/50">
+              <CardHeader>
+                <CardTitle>{s.label}</CardTitle>
+                <CardDescription>{s.description}</CardDescription>
+              </CardHeader>
+            </Card>
+          </Link>
+        </li>
+      ))}
+    </ul>
   );
 }

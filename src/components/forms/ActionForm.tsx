@@ -16,7 +16,7 @@ import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 import type { FormState } from "@/app/_lib/actionResult";
 
-const FormStateContext = createContext<FormState>(null);
+export const FormStateContext = createContext<FormState>(null);
 
 /**
  * Form bound to a server action `(prev: FormState, formData: FormData) => Promise<FormState>`.
@@ -33,6 +33,7 @@ export function ActionForm({
   children,
   footer,
   className,
+  onSuccess,
 }: {
   action: (prev: FormState, formData: FormData) => Promise<FormState>;
   submitLabel: string;
@@ -43,6 +44,8 @@ export function ActionForm({
   children?: ReactNode;
   footer?: ReactNode;
   className?: string;
+  /** called once after each successful submit (e.g. to close a dialog) */
+  onSuccess?: () => void;
 }) {
   const [state, formAction] = useActionState(action, null);
   const formRef = useRef<HTMLFormElement>(null);
@@ -52,6 +55,12 @@ export function ActionForm({
     if (!state || state.ok) return;
     const invalid = formRef.current?.querySelector<HTMLElement>("[aria-invalid='true']");
     (invalid ?? summaryRef.current)?.focus();
+  }, [state]);
+
+  const succeeded = state?.ok === true;
+  useEffect(() => {
+    if (succeeded) onSuccess?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state]);
 
   if (state?.ok && success) return <>{success}</>;
@@ -68,6 +77,11 @@ export function ActionForm({
             </p>
           )}
         </div>
+        {state?.ok && state.message && (
+          <p role="status" className="rounded-lg border border-primary/30 bg-primary/10 px-3 py-2 text-sm">
+            {state.message}
+          </p>
+        )}
         {children}
         <SubmitButton label={submitLabel} pendingLabel={pendingLabel} />
         {footer}

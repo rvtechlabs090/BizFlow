@@ -1,0 +1,31 @@
+import type { ActionResult } from "./actionResult";
+
+/** Friendly, actionable text for stable core error codes (settings pages). Client-safe. */
+const MESSAGES: Readonly<Record<string, string>> = {
+  LAST_OWNER: "A business must keep at least one active Owner. Make someone else an Owner first.",
+  PLAN_LIMIT: "Your plan's limit has been reached. Upgrade your plan or remove an existing item first.",
+  ALREADY_MEMBER: "This person is already a member of your business.",
+  USER_NOT_INVITABLE: "This account cannot be invited.",
+  OWNER_ROLE_RESTRICTED: "Only an Owner can change or assign the Owner role.",
+  SELF_ROLE_CHANGE: "You cannot change your own roles.",
+  GRANT_EXCEEDS_OWN_PERMISSIONS: "You cannot grant permissions that you do not hold yourself.",
+  ROLE_NAME_TAKEN: "A role with this name already exists.",
+  ROLE_IMMUTABLE: "The Owner role cannot be changed.",
+  BRANCH_NAME_TAKEN: "A branch with this name already exists.",
+  MODULE_CORE_REQUIRED: "The core module is always on and cannot be disabled.",
+  MODULE_NOT_IN_PLAN: "This module is not included in your plan.",
+  MODULE_DEPENDENCY_DISABLED: "Enable the modules this one depends on first.",
+  MODULE_REQUIRED_BY_OTHER: "Another enabled module depends on this one. Disable that module first.",
+  PERMISSION_DENIED: "You do not have permission to do that.",
+};
+
+export function friendlyMessage(code: string | undefined): string | undefined {
+  return code ? MESSAGES[code] : undefined;
+}
+
+/** Swaps a failure's generic message for the friendly one when its code is known. */
+export function friendlyFailure<T>(r: ActionResult<T>): ActionResult<T> {
+  if (r.ok) return r;
+  const m = friendlyMessage(r.code);
+  return m ? { ...r, message: m } : r;
+}
