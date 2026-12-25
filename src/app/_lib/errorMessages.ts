@@ -38,6 +38,18 @@ const MESSAGES: Readonly<Record<string, string>> = {
   LOGIN_NOT_ACTIVE: "That login is not active, so it cannot be linked.",
   HOLIDAY_EXISTS: "A holiday with this date and name already exists.",
   LEAVE_TYPE_CODE_TAKEN: "A leave type with this code already exists.",
+  // Leave requests (Phase 2B Task 5)
+  SELF_APPROVAL: "You cannot approve or reject your own leave request. Another approver must decide it.",
+  LEAVE_NOT_PENDING: "This request has already been decided or cancelled. Refresh to see its current status.",
+  LEAVE_INSUFFICIENT_BALANCE: "There is not enough leave balance for this request.",
+  LEAVE_NO_WORKING_DAYS: "The selected dates are all weekly off days or holidays, so there is nothing to apply for.",
+  LEAVE_OVERLAP: "These dates overlap another pending or approved leave request.",
+  LEAVE_SPANS_YEARS: "A request cannot span two calendar years. Split it at 31 December.",
+  LEAVE_TYPE_INACTIVE: "This leave type is no longer available.",
+  LEAVE_HALF_DAY_NOT_ALLOWED: "This leave type cannot be taken as a half day.",
+  LEAVE_DATE_RANGE: "Leave cannot start in the past or end more than 366 days ahead.",
+  LEAVE_ALREADY_STARTED: "This approved leave has already started. Ask HR to cancel it.",
+  NO_EMPLOYEE_RECORD: "Your login is not linked to an employee record. Ask HR.",
 };
 
 export function friendlyMessage(code: string | undefined): string | undefined {
