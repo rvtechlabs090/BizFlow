@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { env } from "@/lib/env";
+import { logger } from "@/lib/logger";
 import { ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
 import {
   assertModule,
@@ -81,8 +82,18 @@ const toDocument = (row: DocumentRow, file: StoredFile): EmployeeDocument => ({
   createdAt: row.createdAt,
 });
 
-/** At `own` scope only documents flagged visible to the employee are reachable. */
-const ownScopeOnly = (ctx: RequestContext, code: string) => ctx.permissions.get(code) === "own";
+/**
+ * Documents flagged hidden are unreachable at `own` scope, and for anyone below `all` scope looking
+ * at their own record (a manager must not see a hidden letter about themself).
+ */
+const visibleOnly = (ctx: RequestContext, code: string, employeeId: string) => {
+  const scope = ctx.permissions.get(code);
+  return scope === "own" || (scope !== "all" && ctx.employeeId === employeeId);
+};
+const discard = (key: string) =>
+  discardStoredBytes(key).catch((err: unknown) =>
+    logger.warn("could not delete stored file bytes", { storageKey: key, error: err instanceof Error ? err.message : "unknown" }),
+  );
 
 // --- Photo -----------------------------------------------------------------------------------
 
@@ -111,7 +122,7 @@ export async function setEmployeePhoto(ctx: RequestContext, employeeId: string, 
     },
     db,
   );
-  if (oldKey) await discardStoredBytes(oldKey).catch(() => undefined);
+  if (oldKey) await discard(oldKey);
 }
 
 export async function removeEmployeePhoto(ctx: RequestContext, employeeId: string, db: Db = getAppDb()): Promise<void> {
@@ -138,7 +149,7 @@ export async function removeEmployeePhoto(ctx: RequestContext, employeeId: strin
     },
     db,
   );
-  if (key) await discardStoredBytes(key).catch(() => undefined);
+  if (key) await discard(key);
 }
 
 /** Needs `hrm.employee.read` in scope. */
@@ -211,7 +222,7 @@ export async function listDocuments(ctx: RequestContext, employeeId: string, db:
     async (tx) => {
       const emp = await findEmployeeInScope(tx, ctx, DOC_READ, employeeId);
       if (!emp) throw employeeNotFound();
-      const rows = await listDocumentRows(tx, employeeId, ownScopeOnly(ctx, DOC_READ));
+      const rows = await listDocumentRows(tx, employeeId, visibleOnly(ctx, DOC_READ, employeeId));
       const metas = new Map((await listStoredFileMeta(tx, rows.map((r) => r.fileId))).map((f) => [f.id, f]));
       return rows.flatMap((r) => {
         const f = metas.get(r.fileId);
@@ -228,7 +239,7 @@ async function documentInScope(tx: Tx, ctx: RequestContext, code: string, docume
   if (!row) throw documentNotFound();
   const emp = await findEmployeeInScope(tx, ctx, code, row.employeeId);
   if (!emp) throw documentNotFound();
-  if (ownScopeOnly(ctx, code) && !row.visibleToEmployee) throw documentNotFound();
+  if (visibleOnly(ctx, code, row.employeeId) && !row.visibleToEmployee) throw documentNotFound();
   return row;
 }
 
@@ -268,5 +279,5 @@ export async function deleteDocument(ctx: RequestContext, documentId: string, db
     },
     db,
   );
-  await discardStoredBytes(key).catch(() => undefined);
+  await discard(key);
 }

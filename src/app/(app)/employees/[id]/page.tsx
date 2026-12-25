@@ -87,6 +87,12 @@ export default async function EmployeePage({ params }: { params: Promise<{ id: s
       const history = await listEmploymentHistory(ctx, id);
       const canReadDocs = ctx.permissions.has("hrm.document.read");
       const documents = canReadDocs ? await listDocuments(ctx, id).catch((err) => (err instanceof NotFoundError ? [] : Promise.reject(err))) : [];
+      const docScope = ctx.permissions.get("hrm.document.manage");
+      const canManageDocs =
+        docScope === "all" ||
+        (docScope === "department" && !!e.departmentId && !!ctx.departmentIds?.includes(e.departmentId)) ||
+        (docScope === "branch" && !!e.branchId && !!ctx.branchIds?.includes(e.branchId)) ||
+        (docScope === "own" && ctx.employeeId === e.id);
       const exited = EXITED.includes(e.status);
       const canUpdate = ctx.permissions.has("hrm.employee.update");
       const initials = `${e.firstName.charAt(0)}${e.lastName.charAt(0)}`.toUpperCase();
@@ -152,7 +158,7 @@ export default async function EmployeePage({ params }: { params: Promise<{ id: s
               {canReadDocs && (
                 <Documents
                   employeeId={e.id}
-                  canManage={ctx.permissions.has("hrm.document.manage")}
+                  canManage={canManageDocs}
                   documents={documents.map((d) => ({
                     id: d.id,
                     type: d.type,

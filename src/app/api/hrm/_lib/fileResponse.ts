@@ -47,7 +47,7 @@ export async function respondWithFile(
   } catch (err) {
     if (err instanceof UnauthenticatedError) return json(401, { error: "Unauthenticated" });
     if (err instanceof ForbiddenError) return json(403, { error: "Forbidden" });
-    throw err;
+    return json(500, { error: "Server error" });
   }
   try {
     const f = await open(ctx);
@@ -64,6 +64,6 @@ export async function respondWithFile(
     if (err instanceof NotFoundError || err instanceof ForbiddenError || err instanceof ValidationError) {
       return json(404, { error: "Not found" });
     }
-    throw err;
+    return json(500, { error: "Server error" });
   }
 }

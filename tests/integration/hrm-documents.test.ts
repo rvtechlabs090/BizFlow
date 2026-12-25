@@ -1,11 +1,24 @@
 import { rmSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+const auditFailure = vi.hoisted(() => ({ on: false }));
+
 // Must run before `@/lib/env` is evaluated (imports are hoisted).
 const storageDir = vi.hoisted(() => {
   const d = `${process.env.TEMP ?? process.env.TMPDIR ?? "/tmp"}/bizos-hrm-docs-${process.pid}-${Date.now()}`;
   process.env.FILE_STORAGE_DIR = d;
   return d;
+});
+
+vi.mock("@/modules/core", async (orig) => {
+  const actual = await orig<typeof import("@/modules/core")>();
+  return {
+    ...actual,
+    recordAudit: (...a: Parameters<typeof actual.recordAudit>) => {
+      if (auditFailure.on) throw new Error("audit down");
+      return actual.recordAudit(...a);
+    },
+  };
 });
 
 import { eq } from "drizzle-orm";
@@ -33,6 +46,10 @@ const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a
 const png2 = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(40, 9)]);
 const pdf = Buffer.concat([Buffer.from("%PDF-1.4\n"), Buffer.alloc(100, 1)]);
 const exe = Buffer.concat([Buffer.from("MZ"), Buffer.alloc(100, 1)]);
+const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(40, 3)]);
+const webp = Buffer.concat([Buffer.from("RIFF"), Buffer.from([0x20, 0, 0, 0]), Buffer.from("WEBP"), Buffer.alloc(40, 3)]);
+const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+const html = Buffer.from("<!doctype html><script>alert(1)</script>");
 const meta = { type: "contract", title: "Contract", visibleToEmployee: false };
 
 const DM = "hrm.document.manage";
@@ -211,6 +228,65 @@ describe("hrm photos and documents", () => {
     expect(await rejection(listDocuments(self, other, t.appDb))).toBeInstanceOf(NotFoundError);
   });
 
+  it("rejects SVG and HTML as photo and document; accepts JPEG and WebP", async () => {
+    const tenantId = await newTenant();
+    const ctx = await ctxWithHrm(t, tenantId, [DM, DR, R, U]);
+    const emp = await mkEmployee(t, tenantId);
+    for (const bad of [svg, html]) {
+      expect(await rejection(setEmployeePhoto(ctx, emp, { data: bad, originalName: "a.png" }, t.appDb))).toBeInstanceOf(ValidationError);
+      expect(await rejection(uploadDocument(ctx, emp, meta, { data: bad, originalName: "a.pdf" }, t.appDb))).toBeInstanceOf(ValidationError);
+    }
+    const empty = (await rejection(uploadDocument(ctx, emp, meta, { data: Buffer.alloc(0), originalName: "a.pdf" }, t.appDb))) as ValidationError;
+    expect(JSON.stringify(empty.fieldErrors)).toContain("The file is empty.");
+    await setEmployeePhoto(ctx, emp, { data: jpeg, originalName: "a.jpg" }, t.appDb);
+    expect((await openEmployeePhoto(ctx, emp, t.appDb)).mime).toBe("image/jpeg");
+    await setEmployeePhoto(ctx, emp, { data: webp, originalName: "a.webp" }, t.appDb);
+    expect((await openEmployeePhoto(ctx, emp, t.appDb)).mime).toBe("image/webp");
+    expect((await uploadDocument(ctx, emp, meta, { data: jpeg, originalName: "a.jpg" }, t.appDb)).mime).toBe("image/jpeg");
+    expect((await uploadDocument(ctx, emp, meta, { data: webp, originalName: "a.webp" }, t.appDb)).mime).toBe("image/webp");
+  });
+
+  it("a failure after detachFile rolls back: the old photo and its bytes survive, no stray new file", async () => {
+    const tenantId = await newTenant();
+    const ctx = await ctxWithHrm(t, tenantId, [U, R]);
+    const emp = await mkEmployee(t, tenantId);
+    await setEmployeePhoto(ctx, emp, { data: png, originalName: "a.png" }, t.appDb);
+    const count = () => asTenant(t.migratorDb, tenantId, async (tx) => (await tx.select().from(files)).length);
+    const before = await count();
+    const oldId = (await asTenant(t.migratorDb, tenantId, async (tx) => (await tx.select().from(employees).where(eq(employees.id, emp)))[0]!)).photoFileId!;
+    const oldKey = (await fileRow(tenantId, oldId))!.storageKey;
+    auditFailure.on = true;
+    try {
+      expect(((await rejection(setEmployeePhoto(ctx, emp, { data: png2, originalName: "b.png" }, t.appDb))) as Error).message).toBe("audit down");
+    } finally {
+      auditFailure.on = false;
+    }
+    expect(await count()).toBe(before);
+    expect(await fileRow(tenantId, oldId)).toBeDefined();
+    expect(await exists(oldKey)).toBe(true);
+    expect((await openEmployeePhoto(ctx, emp, t.appDb)).data.equals(png)).toBe(true);
+  });
+
+  it("below all scope, hidden documents about yourself are unreachable; colleagues' are visible", async () => {
+    const tenantId = await newTenant();
+    const dept = await mkDepartment(t, tenantId);
+    const mgr = await mkEmployee(t, tenantId, { departmentId: dept });
+    const colleague = await mkEmployee(t, tenantId, { departmentId: dept });
+    const admin = await ctxWithHrm(t, tenantId, [DM, DR, R]);
+    const mine = await uploadDocument(admin, mgr, meta, { data: pdf, originalName: "m.pdf" }, t.appDb);
+    const theirs = await uploadDocument(admin, colleague, meta, { data: pdf, originalName: "c.pdf" }, t.appDb);
+    const grants = { [DM]: "department", [DR]: "department", [R]: "department" } as const;
+    const head = await ctxWithHrm(t, tenantId, grants, { employeeId: mgr, departmentIds: [dept] });
+    expect(await listDocuments(head, mgr, t.appDb)).toEqual([]);
+    expect(await rejection(openDocument(head, mine.id, t.appDb))).toBeInstanceOf(NotFoundError);
+    expect(await rejection(deleteDocument(head, mine.id, t.appDb))).toBeInstanceOf(NotFoundError);
+    expect((await listDocuments(head, colleague, t.appDb)).map((d) => d.id)).toEqual([theirs.id]);
+    expect((await openDocument(head, theirs.id, t.appDb)).fileName).toBe("c.pdf");
+    const all = await ctxWithHrm(t, tenantId, [DM, DR, R], { employeeId: mgr });
+    expect((await listDocuments(all, mgr, t.appDb)).map((d) => d.id)).toEqual([mine.id]);
+    expect((await openDocument(all, mine.id, t.appDb)).fileName).toBe("m.pdf");
+  });
+
   describe("route responses", () => {
     const open = (ctx: Awaited<ReturnType<typeof ctxWithHrm>>, id: string) => (c: typeof ctx) => openDocument(c, id, t.appDb).then((r) => r);
     it("sets attachment/inline, nosniff and no-store headers", async () => {
@@ -245,6 +321,20 @@ describe("hrm photos and documents", () => {
       expect(missing.headers.get("cache-control")).toBe("private, no-store");
       const noPerm = await ctxWithHrm(t, tenantId, [R]);
       expect((await respondWithFile(async () => noPerm, open(noPerm, newId()), "attachment")).status).toBe(404);
+    });
+
+    it("keeps a hostile file name inert in Content-Disposition and turns crashes into a headed 500", async () => {
+      const tenantId = await newTenant();
+      const ctx = await ctxWithHrm(t, tenantId, [DR]);
+      const r = await respondWithFile(async () => ctx, async () => ({ data: pdf, mime: "application/pdf", fileName: 'a"\r\nX-Evil: 1;b.pdf' }), "attachment");
+      const cd = r.headers.get("content-disposition")!;
+      expect(cd.slice(cd.indexOf("''") + 2)).toBe("a%22%0D%0AX-Evil%3A%201%3Bb.pdf");
+      expect(r.headers.get("x-evil")).toBeNull();
+      const boom = await respondWithFile(async () => ctx, async () => { throw new Error("secret /path"); }, "attachment");
+      expect(boom.status).toBe(500);
+      expect(await boom.text()).toBe('{"error":"Server error"}');
+      expect(boom.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(boom.headers.get("cache-control")).toBe("private, no-store");
     });
 
     it("reads the session cookie from the Cookie header", () => {
