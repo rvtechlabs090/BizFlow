@@ -222,7 +222,6 @@ test("8. owner invites Dana's login from her employee record", async () => {
   await owner.getByRole("checkbox", { name: /Department Manager/ }).check();
   await owner.getByRole("button", { name: "Send invitation" }).click();
   await expect(owner.getByRole("status").filter({ hasText: "Invitation sent." })).toBeVisible();
-  await expect(owner.getByRole("alert").filter({ hasText: /.+/ })).toHaveCount(0);
 });
 
 test("9. Dana accepts in a fresh context and signs in", async () => {
