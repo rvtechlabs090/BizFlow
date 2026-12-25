@@ -115,7 +115,7 @@ describe("seed catalogs and tenant provisioning", () => {
       expect(perms.filter((p) => p.moduleCode === "core").map((p) => p.code).sort()).toEqual(
         corePermissions.map((p) => p.code).sort(),
       );
-      expect(perms.filter((p) => p.moduleCode === "hrm")).toHaveLength(13);
+      expect(perms.filter((p) => p.moduleCode === "hrm")).toHaveLength(21);
       expect(perms.every((p) => p.moduleCode === "core" || p.moduleCode === "hrm")).toBe(true);
     });
 
@@ -207,6 +207,9 @@ describe("seed catalogs and tenant provisioning", () => {
         "hrm.designation.read",
         "hrm.document.read",
         "hrm.employee.read",
+        "hrm.holiday.read",
+        "hrm.leave.apply",
+        "hrm.leave.read",
       ]);
       expect(
         (await permsOf(tenantId, "external_accountant")).map((p) => p.permissionCode),
@@ -281,6 +284,9 @@ describe("seed catalogs and tenant provisioning", () => {
         "hrm.designation.read",
         "hrm.document.read",
         "hrm.employee.read",
+        "hrm.holiday.read",
+        "hrm.leave.apply",
+        "hrm.leave.read",
       ]);
     });
 

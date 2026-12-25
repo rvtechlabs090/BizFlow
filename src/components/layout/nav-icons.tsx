@@ -1,8 +1,11 @@
 import {
   BadgeCheckIcon,
+  CalendarDaysIcon,
   CircleIcon,
   LayoutDashboardIcon,
+  ChartColumnIcon,
   NetworkIcon,
+  PartyPopperIcon,
   SettingsIcon,
   UsersIcon,
   type LucideIcon,
@@ -15,6 +18,9 @@ const ICONS: Record<string, LucideIcon> = {
   Users: UsersIcon,
   Network: NetworkIcon,
   BadgeCheck: BadgeCheckIcon,
+  CalendarDays: CalendarDaysIcon,
+  PartyPopper: PartyPopperIcon,
+  ChartColumn: ChartColumnIcon,
 };
 
 export function NavIcon({ name, className }: { name: string; className?: string }) {

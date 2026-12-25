@@ -15,7 +15,7 @@ import {
   tenantModules,
   users,
 } from "@/modules/core/db/schema";
-import { departments, employeeDocuments, employees } from "@/modules/hrm/db/schema";
+import { departments, employeeDocuments, employees, leaveRequests, leaveTypes } from "@/modules/hrm/db/schema";
 import { setTenantContext, withTenant } from "@/modules/core/tenancy/withTenant";
 import { createTestDatabase, pgCode, rejection, type TestDatabase } from "./helpers/db";
 import { describeTenantIsolation } from "./helpers/tenantIsolation";
@@ -300,5 +300,33 @@ describe("withTenant", () => {
         .values({ tenantId: w.tenantId, employeeId: emp.id, type: "other", fileId, title: "T" });
     },
     selectAll: (q) => q.select().from(employeeDocuments),
+  });
+
+  // Leave tables (Phase 2B).
+  describeTenantIsolation({
+    ...base,
+    table: "leave_types",
+    insertFor: (tx, w) => tx.insert(leaveTypes).values({ tenantId: w.tenantId, name: "Annual", code: `T${newId().slice(-12).replace(/-/g, "")}` }),
+    selectAll: (q) => q.select().from(leaveTypes),
+  });
+
+  describeTenantIsolation({
+    ...base,
+    table: "leave_requests", // composite FKs to employees and leave_types
+    insertFor: async (tx, w) => {
+      const emp = newEmployee(w);
+      const typeId = newId();
+      await tx.insert(employees).values(emp);
+      await tx.insert(leaveTypes).values({ id: typeId, tenantId: w.tenantId, name: "Annual", code: `T${typeId.slice(-12).replace(/-/g, "")}` });
+      await tx.insert(leaveRequests).values({
+        tenantId: w.tenantId,
+        employeeId: emp.id,
+        leaveTypeId: typeId,
+        fromDate: "2026-03-02",
+        toDate: "2026-03-03",
+        days: "2.0",
+      });
+    },
+    selectAll: (q) => q.select().from(leaveRequests),
   });
 });

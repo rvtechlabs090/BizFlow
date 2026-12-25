@@ -29,17 +29,27 @@ const hrmGrants: Record<string, PermissionGrant[]> = {
     "hrm.lifecycle.manage",
     "hrm.department.read",
     "hrm.designation.read",
+    "hrm.leave.apply",
+    "hrm.leave.read",
+    "hrm.holiday.read",
+    "hrm.report.read",
   ),
   department_manager: [
-    ...at("department", "hrm.employee.read"),
-    ...all("hrm.department.read", "hrm.designation.read"),
+    ...at("department", "hrm.employee.read", "hrm.leave.read", "hrm.leave.approve", "hrm.report.read"),
+    ...all("hrm.department.read", "hrm.designation.read", "hrm.leave.apply", "hrm.holiday.read"),
   ],
   employee: [
-    ...at("own", "hrm.employee.read", "hrm.document.read"),
-    ...all("hrm.department.read", "hrm.designation.read"),
+    ...at("own", "hrm.employee.read", "hrm.document.read", "hrm.leave.read"),
+    ...all("hrm.department.read", "hrm.designation.read", "hrm.leave.apply", "hrm.holiday.read"),
   ],
-  payroll_manager: all("hrm.employee.read", "hrm.employee.sensitive.read"),
-  payroll_officer: all("hrm.employee.read"),
+  payroll_manager: all(
+    "hrm.employee.read",
+    "hrm.employee.sensitive.read",
+    "hrm.holiday.read",
+    "hrm.leave.read",
+    "hrm.report.read",
+  ),
+  payroll_officer: all("hrm.employee.read", "hrm.holiday.read", "hrm.leave.read", "hrm.report.read"),
 };
 
 /**

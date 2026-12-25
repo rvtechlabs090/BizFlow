@@ -245,7 +245,7 @@ describe("invitations", () => {
     );
     expect(e3).toBeInstanceOf(ValidationError);
     // A caller who can invite but not manage roles cannot hand out Owner.
-    const inviter = ctxFor({ tenantId: p.tenantId, userId: p.ownerUserId, membershipId: p.ownerMembershipId }, ["core.user.invite", "core.dashboard.read", "hrm.employee.read", "hrm.document.read", "hrm.department.read", "hrm.designation.read"]);
+    const inviter = ctxFor({ tenantId: p.tenantId, userId: p.ownerUserId, membershipId: p.ownerMembershipId }, ["core.user.invite", "core.dashboard.read", "hrm.employee.read", "hrm.document.read", "hrm.department.read", "hrm.designation.read", "hrm.leave.apply", "hrm.leave.read", "hrm.holiday.read"]);
     const ownerRole = await roleIdByKey(t, p.tenantId, "owner");
     const e4 = await rejection(inviteUser(inviter, createMemoryMailer(), { email: "x2@x.test", roleIds: [ownerRole] }, t.appDb));
     expect(e4).toBeInstanceOf(ForbiddenError);
@@ -275,7 +275,7 @@ describe("invitations", () => {
 
   it("role boundary: an invite-only caller cannot hand out roles wider than their own", async () => {
     const p = await provision(t);
-    const inviter = ctxFor({ tenantId: p.tenantId, userId: p.ownerUserId, membershipId: p.ownerMembershipId }, ["core.user.invite", "core.dashboard.read", "hrm.employee.read", "hrm.document.read", "hrm.department.read", "hrm.designation.read"]);
+    const inviter = ctxFor({ tenantId: p.tenantId, userId: p.ownerUserId, membershipId: p.ownerMembershipId }, ["core.user.invite", "core.dashboard.read", "hrm.employee.read", "hrm.document.read", "hrm.department.read", "hrm.designation.read", "hrm.leave.apply", "hrm.leave.read", "hrm.holiday.read"]);
     const mk = (key: string) => roleIdByKey(t, p.tenantId, key);
     await expect(inviteUser(inviter, createMemoryMailer(), { email: "ok@x.test", roleIds: [await mk("employee")] }, t.appDb)).resolves.toHaveProperty("invitationId");
     for (const key of ["business_admin", "owner"]) {
