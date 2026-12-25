@@ -28,7 +28,7 @@ export const IMPORT_MAX_BYTES = 1_048_576;
 export const IMPORT_MAX_ROWS = 1000;
 
 export type ImportRawRow = {
-  /** Spreadsheet-style row number: the header is row 1, the first data row is row 2. */
+  /** Physical line number in the file (the header is line 1). */
   row: number;
   cells: Record<ImportColumn, string>;
 };
@@ -43,7 +43,8 @@ const fail = (key: string, message: string): never => {
  */
 export function parseImportCsv(text: string): { rows: ImportRawRow[] } {
   if (Buffer.byteLength(text, "utf8") > IMPORT_MAX_BYTES) fail("file", "The file is larger than 1 MiB");
-  let records: string[][];
+  if (text.includes("\uFFFD")) fail("file", "File is not valid UTF-8 (save it as CSV UTF-8 and try again)");
+  let records: { record: string[]; info: { lines: number } }[];
   try {
     records = parse(text, {
       bom: true,
@@ -51,13 +52,14 @@ export function parseImportCsv(text: string): { rows: ImportRawRow[] } {
       skip_empty_lines: true,
       delimiter: ",",
       trim: false,
-    }) as string[][];
+      info: true,
+    }) as unknown as typeof records;
   } catch (e) {
     const msg = e instanceof Error ? e.message : "Invalid CSV";
     return fail("file", `The CSV could not be read: ${msg}`);
   }
   if (records.length === 0) fail("file", "The file is empty");
-  const header = records[0]!.map((h) => h.trim().toLowerCase());
+  const header = records[0]!.record.map((h) => h.trim().toLowerCase());
   const known = new Set<string>(IMPORT_COLUMNS);
   const seen = new Set<string>();
   for (const h of header) {
@@ -71,15 +73,17 @@ export function parseImportCsv(text: string): { rows: ImportRawRow[] } {
   const data = records.slice(1);
   if (data.length === 0) fail("file", "The file has no data rows");
   if (data.length > IMPORT_MAX_ROWS) fail("file", `The file has more than ${IMPORT_MAX_ROWS} rows (1,000 is the limit)`);
-  const rows = data.map((r, i): ImportRawRow => {
+  const rows = data.map(({ record: r, info }): ImportRawRow => {
+    // Physical line of the record (for a quoted multi-line cell: the line it ends on).
+    const line = info.lines;
     if (r.length !== header.length) {
-      fail("file", `Row ${i + 2} has ${r.length} columns but the header has ${header.length}`);
+      fail("file", `Line ${line} has ${r.length} columns but the header has ${header.length}`);
     }
     const cells = Object.fromEntries(IMPORT_COLUMNS.map((c) => [c, ""])) as Record<ImportColumn, string>;
     header.forEach((h, idx) => {
       cells[h as ImportColumn] = r[idx] ?? "";
     });
-    return { row: i + 2, cells };
+    return { row: line, cells };
   });
   return { rows };
 }

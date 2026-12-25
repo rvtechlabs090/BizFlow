@@ -20,10 +20,13 @@ import {
   managerChainFrom,
   nextEmployeeNumber,
   planEmployeeLimit,
+  tenantTimezone,
 } from "../repo/employeeRepo";
 import { insertHistory } from "../repo/historyRepo";
 import { loadImportLookups } from "../repo/importRepo";
 import { lockTenantScope } from "../repo/lock";
+import { todayIn, validateDates } from "./dates";
+import { departmentCreateSchema, designationCreateSchema } from "../validation/orgSchemas";
 import {
   importTemplateCsv,
   parseImportCsv,
@@ -34,6 +37,8 @@ import {
 } from "../validation/importSchema";
 
 const IMPORT = "hrm.employee.import";
+const SENSITIVE = "hrm.employee.sensitive.read";
+const CAMEL_TO_COLUMN: Record<string, string> = { probationEndsOn: "probation_ends_on", dob: "dob" };
 const MAX_MANAGER_DEPTH = 20;
 
 export type ImportPreview = {
@@ -77,11 +82,15 @@ async function analyze(tx: Tx, ctx: RequestContext, csvText: string, createMissi
   const existingNo = new Map(lookups.employees.map((e) => [lc(e.employeeNo), e]));
   const existingNic = new Set(lookups.employees.flatMap((e) => (e.nic ? [lc(e.nic)] : [])));
   const existingEmail = new Set(lookups.employees.flatMap((e) => (e.email ? [lc(e.email)] : [])));
-  const fileNo = new Map<string, Planned>();
+  const fileNo = new Map<string, { row: number; planned?: Planned }>(); // rows with errors reserve their keys too
   const fileNic = new Set<string>();
   const fileEmail = new Set<string>();
   const depthOf = new Map<string, number>(); // planned id -> chain length including itself
   const chainCache = new Map<string, number>();
+  const canSensitive = ctx.permissions.has(SENSITIVE);
+  const canCreateDepartments = ctx.permissions.has("hrm.department.manage");
+  const canCreateDesignations = ctx.permissions.has("hrm.designation.manage");
+  const today = todayIn(await tenantTimezone(tx, ctx.tenantId));
 
   const errors: ImportRowError[] = [];
   const planned: Planned[] = [];
@@ -96,6 +105,27 @@ async function analyze(tx: Tx, ctx: RequestContext, csvText: string, createMissi
     const cell = (k: keyof ImportRawRow["cells"]) => raw.cells[k].trim();
     let ok = !!value;
 
+    if (value) {
+      try {
+        validateDates(value, today);
+      } catch (e) {
+        if (!(e instanceof ValidationError)) throw e;
+        for (const [k, msgs] of Object.entries(e.fieldErrors)) err(CAMEL_TO_COLUMN[k] ?? k, msgs[0] ?? "Invalid date");
+        ok = false;
+      }
+    }
+    // NIC / DOB need hrm.employee.sensitive.read (as in createEmployee); no existence probe for others.
+    let sensitiveDenied = false;
+    if (!canSensitive) {
+      for (const col of ["nic", "dob"] as const) {
+        if (cell(col)) {
+          err(col, "You are not allowed to set this field");
+          sensitiveDenied = true;
+          ok = false;
+        }
+      }
+    }
+
     // duplicates (employee_no / NIC / email) against existing rows and earlier rows of the file
     if (value?.employeeNo) {
       const k = lc(value.employeeNo);
@@ -104,7 +134,7 @@ async function analyze(tx: Tx, ctx: RequestContext, csvText: string, createMissi
         ok = false;
       }
     }
-    if (value?.nic) {
+    if (value?.nic && !sensitiveDenied) {
       const k = lc(value.nic);
       if (existingNic.has(k) || fileNic.has(k)) {
         err("nic", "This NIC is already registered");
@@ -124,7 +154,6 @@ async function analyze(tx: Tx, ctx: RequestContext, csvText: string, createMissi
       col: "department" | "designation",
       existing: Map<string, string>,
       fresh: Map<string, string>,
-      max: number,
     ): string | null => {
       const name = cell(col);
       if (!name) return null;
@@ -135,16 +164,25 @@ async function analyze(tx: Tx, ctx: RequestContext, csvText: string, createMissi
         ok = false;
         return null;
       }
-      if (name.length < 2 || name.length > max) {
-        err(col, `${col === "department" ? "Department name" : "Designation title"} must be 2-${max} characters`);
+      if (!(col === "department" ? canCreateDepartments : canCreateDesignations)) {
+        err(col, `You may not create ${col === "department" ? "departments" : "designations"}`);
         ok = false;
         return null;
       }
-      fresh.set(k, name);
+      const parsed =
+        col === "department"
+          ? departmentCreateSchema.shape.name.safeParse(name)
+          : designationCreateSchema.shape.title.safeParse(name);
+      if (!parsed.success) {
+        err(col, parsed.error.issues[0]?.message ?? "Invalid name");
+        ok = false;
+        return null;
+      }
+      fresh.set(k, parsed.data);
       return k;
     };
-    const departmentKey = resolve("department", lookups.departments, newDepartments, 100);
-    const designationKey = resolve("designation", lookups.designations, newDesignations, 100);
+    const departmentKey = resolve("department", lookups.departments, newDepartments);
+    const designationKey = resolve("designation", lookups.designations, newDesignations);
 
     let branchId: string | null = null;
     if (cell("branch")) {
@@ -161,9 +199,12 @@ async function analyze(tx: Tx, ctx: RequestContext, csvText: string, createMissi
       const mk = lc(cell("manager_employee_no"));
       const inFile = fileNo.get(mk);
       const inDb = existingNo.get(mk);
-      if (inFile) {
-        managerId = inFile.id;
-        managerDepth = depthOf.get(inFile.id) ?? 1;
+      if (inFile && !inFile.planned) {
+        err("manager_employee_no", `Manager "${cell("manager_employee_no")}" is on row ${inFile.row}, which has errors`);
+        ok = false;
+      } else if (inFile?.planned) {
+        managerId = inFile.planned.id;
+        managerDepth = depthOf.get(inFile.planned.id) ?? 1;
       } else if (inDb) {
         if (inDb.status !== "active" && inDb.status !== "on_notice") {
           err("manager_employee_no", "Manager must be an active employee");
@@ -184,13 +225,18 @@ async function analyze(tx: Tx, ctx: RequestContext, csvText: string, createMissi
       }
     }
 
+    // Keys of rows with errors are reserved too, so later duplicates are reported in the same pass.
+    const keyNo = value?.employeeNo ?? cell("employee_no");
+    const keyNic = value?.nic ?? cell("nic");
+    const keyEmail = value?.email ?? cell("email");
+    if (keyNo && !fileNo.has(lc(keyNo))) fileNo.set(lc(keyNo), { row: r });
+    if (keyNic && !sensitiveDenied) fileNic.add(lc(keyNic));
+    if (keyEmail) fileEmail.add(lc(keyEmail));
     if (!ok || !value) return;
     const p: Planned = { row: r, id: newId(), value, departmentKey, designationKey, branchId, managerId };
     planned.push(p);
     depthOf.set(p.id, managerDepth + 1);
-    if (value.employeeNo) fileNo.set(lc(value.employeeNo), p);
-    if (value.nic) fileNic.add(lc(value.nic));
-    if (value.email) fileEmail.add(lc(value.email));
+    if (value.employeeNo) fileNo.get(lc(value.employeeNo))!.planned = p;
   };
 
   for (const raw of rows) await rowIssues(raw);
