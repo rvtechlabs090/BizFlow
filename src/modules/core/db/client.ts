@@ -11,14 +11,17 @@ export type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 export const CONNECTION_TIMEOUT_MS = 5_000;
 
 /** Builds a Drizzle handle over a new pool for the given connection string. */
-export function createDb(connectionString: string, max = 10): Db {
+export function createDb(connectionString: string, max = 10, label = "app"): Db {
   const pool = new Pool({
     connectionString,
     max,
     connectionTimeoutMillis: CONNECTION_TIMEOUT_MS,
   });
   // An idle client dying (e.g. Postgres restart) emits 'error' on the pool; unhandled it would crash Node.
-  pool.on("error", (err) => logger.error("db pool error", { err }));
+  // Log only code + message: the pg error can reference the client (connection string, socket).
+  pool.on("error", (err: Error & { code?: string }) =>
+    logger.error("db pool error", { pool: label, code: err.code, message: err.message }),
+  );
   return drizzle({ client: pool }) as Db;
 }
 
@@ -34,7 +37,7 @@ export function getAppDb(): Db {
 
 /** Pool connected as `bizos_migrator` (schema owner; migrations only). */
 export function getMigratorDb(): Db {
-  cache.migrator ??= createDb(env.DATABASE_MIGRATOR_URL, 2);
+  cache.migrator ??= createDb(env.DATABASE_MIGRATOR_URL, 2, "migrator");
   return cache.migrator;
 }
 
