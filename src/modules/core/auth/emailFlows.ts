@@ -2,7 +2,7 @@ import { env } from "@/lib/env";
 import type { Db } from "../db/client";
 import { hashPassword, validatePasswordPolicy } from "./password";
 import { generateToken, hashToken } from "./tokens";
-import { checkThrottle, type ThrottleLimit } from "./throttle";
+import { checkIpThrottle, checkThrottle, type ThrottleLimit } from "./throttle";
 import type { Mailer } from "./mailer";
 import { sendDetached } from "./mailDispatch";
 import { passwordChangedEmail, passwordResetEmail } from "./mailTemplates";
@@ -71,7 +71,7 @@ export async function requestPasswordReset(
   const clock = () => at;
   const parsed = emailSchema.safeParse(email);
   // Malformed input answers like unknown input (no oracle), but still burns the ip throttle.
-  await checkThrottle(db, `reset:ip:${ip}`, RESET_LIMITS.ip, clock);
+  await checkIpThrottle(db, "reset", ip, RESET_LIMITS.ip, clock);
   if (!parsed.success) return;
   const normalized = parsed.data;
   await checkThrottle(db, `reset:email:${normalized}`, RESET_LIMITS.email, clock);

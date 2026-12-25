@@ -2,7 +2,7 @@ import { env } from "@/lib/env";
 import type { Db } from "../db/client";
 import { hashPassword, validatePasswordPolicy } from "./password";
 import { generateToken } from "./tokens";
-import { checkThrottle, type ThrottleLimit } from "./throttle";
+import { checkIpThrottle, checkThrottle, type ThrottleLimit } from "./throttle";
 import type { Mailer } from "./mailer";
 import { existingAccountEmail, verificationEmail } from "./mailTemplates";
 import {
@@ -63,7 +63,7 @@ export async function registerUser(
   const policy = validatePasswordPolicy(data.password, { email: data.email, name: data.name });
   if (!policy.ok) throw fieldValidationError({ password: passwordPolicyMessage(policy.reason) });
 
-  await checkThrottle(db, `register:ip:${input.ip}`, REGISTER_LIMITS.ip, clock);
+  await checkIpThrottle(db, "register", input.ip, REGISTER_LIMITS.ip, clock);
   await checkThrottle(db, `register:email:${data.email}`, REGISTER_LIMITS.email, clock);
 
   // Hashed in every path so response time does not reveal whether the email exists.

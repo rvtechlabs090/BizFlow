@@ -120,6 +120,16 @@ describe("registerUser", () => {
     expect(err).toBeInstanceOf(RateLimitedError);
   });
 
+  it("unknown ip: no ip throttle, per-email throttle still applies", async () => {
+    const m = createMemoryMailer();
+    let err: unknown;
+    for (let i = 0; i < 13; i++) err = await reg(m, `unkip${i}@x.test`, {}, "unknown").catch((e) => e);
+    expect(err).toEqual({ ok: true });
+    let e2: unknown;
+    for (let i = 0; i < 6; i++) e2 = await reg(m, "unkdup@x.test", {}, "unknown").catch((e) => e);
+    expect(e2).toBeInstanceOf(RateLimitedError);
+  });
+
   it("weak password -> ValidationError with a field error, no user, no mail", async () => {
     const m = createMemoryMailer();
     for (const password of ["short", "password123456"]) {

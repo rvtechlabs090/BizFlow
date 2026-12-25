@@ -168,6 +168,15 @@ describe("login", () => {
     expect(await rejection(attempt("ipt@x.test", PW, { limits }, same))).toBeInstanceOf(RateLimitedError);
   });
 
+  it("unknown client IP skips the IP throttle but the per-account throttle still applies", async () => {
+    await mkUser("unk@x.test");
+    const limits = { ip: { max: 1, windowSec: 900 }, acct: { max: 3, windowSec: 900 } };
+    for (let i = 0; i < 3; i++) await attempt("unk@x.test", PW, { limits }, "unknown");
+    // A different account from the same unknown IP is not blocked (no shared site-wide bucket).
+    await attempt("ghost-unk@x.test", PW, { limits }, "unknown");
+    expect(await rejection(attempt("unk@x.test", PW, { limits }, "unknown"))).toBeInstanceOf(RateLimitedError);
+  });
+
   it("account throttle applies even to unknown emails (no enumeration)", async () => {
     const limits = { ip: { max: 100, windowSec: 900 }, acct: { max: 1, windowSec: 900 } };
     await attempt("ghost@x.test", PW, { limits });

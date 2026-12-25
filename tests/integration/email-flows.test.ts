@@ -103,6 +103,19 @@ describe("password reset", () => {
     expect(err).toBeInstanceOf(RateLimitedError);
   });
 
+  it("unknown ip: no ip throttle, per-email throttle still applies", async () => {
+    let err: unknown;
+    for (let i = 0; i < 13; i++) {
+      err = await requestPasswordReset(t.appDb, createMemoryMailer(), `unk${i}@x.test`, "unknown").catch((e) => e);
+    }
+    expect(err).toBeUndefined();
+    let e2: unknown;
+    for (let i = 0; i < 8; i++) {
+      e2 = await requestPasswordReset(t.appDb, createMemoryMailer(), "unkone@x.test", "unknown").catch((e) => e);
+    }
+    expect(e2).toBeInstanceOf(RateLimitedError);
+  });
+
   it("a second request invalidates the first token", async () => {
     await mkUser("r3@x.test");
     const a = await reset("r3@x.test");

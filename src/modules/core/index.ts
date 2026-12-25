@@ -38,7 +38,7 @@ export {
   type SessionKind,
 } from "./auth/session";
 export { login, type LoginResult, type LoginDeps } from "./auth/login";
-export { checkThrottle, type ThrottleLimit } from "./auth/throttle";
+export { checkThrottle, ipThrottleKey, type ThrottleLimit } from "./auth/throttle";
 export { normalizeEmail } from "./auth/normalizeEmail";
 export { registerUser } from "./auth/registration";
 export { verifyEmail, requestPasswordReset, resetPassword } from "./auth/emailFlows";

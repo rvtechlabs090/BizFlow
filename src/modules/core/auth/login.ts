@@ -4,7 +4,7 @@ import { dummyVerify as realDummyVerify, needsRehash, hashPassword, verifyPasswo
 import { normalizeEmail } from "./normalizeEmail";
 import { createSession, type SessionKind } from "./session";
 import { findActivePlatformRole } from "../tenancy/repo/platformRepo";
-import { checkThrottle, type ThrottleLimit } from "./throttle";
+import { checkIpThrottle, checkThrottle, type ThrottleLimit } from "./throttle";
 import {
   findUserByEmail,
   listUserMemberships,
@@ -57,7 +57,7 @@ export async function login(
   const limits = deps.limits ?? LOGIN_LIMITS;
   const email = normalizeEmail(input.email);
 
-  await checkThrottle(db, `login:ip:${input.ip}`, limits.ip, now);
+  await checkIpThrottle(db, "login", input.ip, limits.ip, now);
   if (email.length > MAX_EMAIL_LENGTH) return FAIL; // generic failure, after the IP throttle
   await checkThrottle(db, `login:acct:${email}`, limits.acct, now);
 
