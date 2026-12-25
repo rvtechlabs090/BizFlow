@@ -127,6 +127,21 @@ export {
   type LeaveBalance,
 } from "./service/leaveBalances";
 // --- end Leave requests ---
+// --- Leave calendar (Phase 2B Task 7) ---
+export {
+  listLeaveCalendar,
+  previewLeaveDays,
+  listMonthNonWorkingDays,
+  currentLeaveMonth,
+  currentLeaveDate,
+  monthEnd,
+  LEAVE_CALENDAR_CAP,
+  type LeaveCalendarEntry,
+  type LeaveDaysPreview,
+  type MonthNonWorkingDays,
+} from "./service/leaveCalendar";
+// --- end Leave calendar ---
+
 
 // --- Leave year and events (Phase 2B Task 6) ---
 export { previewLeaveYear, openLeaveYear, type LeaveYearPreview, type LeaveYearResult } from "./service/leaveBalances";
