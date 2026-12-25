@@ -52,6 +52,8 @@ const MESSAGES: Readonly<Record<string, string>> = {
   NO_EMPLOYEE_RECORD: "Your login is not linked to an employee record. Ask HR.",
   LEAVE_ADJUSTMENT_RANGE: "The total adjustment for this balance must stay between -999.5 and 999.5 days.",
   LEAVE_BALANCE_INCONSISTENT: "This leave balance does not match its requests. Ask HR to review it before trying again.",
+  // Leave year (Phase 2B Task 6)
+  LEAVE_YEAR_RANGE: "Only the current or the next calendar year can be opened.",
 };
 
 export function friendlyMessage(code: string | undefined): string | undefined {

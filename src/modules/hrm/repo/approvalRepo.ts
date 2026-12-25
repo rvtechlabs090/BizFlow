@@ -9,7 +9,7 @@ export type ApprovalStepRow = {
   stepNo: number;
   decision: ApprovalDecision;
   note: string | null;
-  /** Null for system actions (event handlers); the column becomes nullable in Task 6. */
+  /** Null for system actions (event handlers). */
   actorUserId: string | null;
   actorEmployeeId: string | null;
   actorEmployeeName: string | null;
@@ -33,8 +33,7 @@ export async function appendLeaveStep(
     entityType: "leave_request",
     entityId: v.requestId,
     stepNo: (r?.n ?? 0) + 1,
-    // The column is still NOT NULL until Task 6's migration; a null here fails loudly in the database.
-    actorUserId: v.actorUserId as string,
+    actorUserId: v.actorUserId,
     actorEmployeeId: v.actorEmployeeId,
     decision: v.decision,
     note: v.note,

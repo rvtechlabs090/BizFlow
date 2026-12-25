@@ -7,6 +7,7 @@ import {
   publishEvent,
   recordAudit,
   withTenant,
+  type AuditContext,
   type Db,
   type RequestContext,
   type Tx,
@@ -36,6 +37,7 @@ import { todayIn } from "./dates";
 import {
   availableHalfFor,
   balanceUnlimited,
+  type BalanceEmployee,
   ensureBalance,
   ensureBalanceForUpdate,
   fromHalf,
@@ -83,6 +85,11 @@ const audited = (r: LeaveRequestRow) => ({
   days: r.days,
   status: r.status,
 });
+
+/** Who performed a step: a logged-in user, or the system (event handlers: null user and employee). */
+export type LeaveActor = { audit: AuditContext; userId: string | null; employeeId: string | null };
+
+const actorOf = (ctx: RequestContext): LeaveActor => ({ audit: ctx, userId: ctx.userId, employeeId: ctx.employeeId ?? null });
 
 async function step(tx: Tx, ctx: RequestContext, requestId: string, decision: ApprovalDecision, note: string | null): Promise<void> {
   await appendLeaveStep(tx, {
@@ -272,6 +279,61 @@ export async function decideLeave(ctx: RequestContext, id: string, input: unknow
 }
 
 /**
+ * The one cancel transition (pending or approved -> cancelled), shared by `cancelLeave` and the
+ * `EmployeeExited` handler. The caller holds `leave:<employeeId>`, has locked the employee row and
+ * re-read `req` under `FOR UPDATE`. An approved request returns its taken days (never clamped: drift
+ * throws) and publishes `LeaveCancelled`; a pending one needs no balance write (pending is derived).
+ * Writes the `cancelled` approval step and the audit row; `decisionNote` is stored when given.
+ */
+export async function cancelLockedRequest(
+  tx: Tx,
+  actor: LeaveActor,
+  emp: BalanceEmployee,
+  req: LeaveRequestRow,
+  opts: { note: string | null; decisionNote?: string },
+): Promise<void> {
+  const tenantId = actor.audit.tenantId;
+  const wasApproved = req.status === "approved";
+  if (wasApproved) {
+    const type = (await findLeaveTypeRow(tx, req.leaveTypeId))!;
+    const balance = await ensureBalanceForUpdate(tx, tenantId, emp, type, Number(req.fromDate.slice(0, 4)));
+    const taken = toHalf(balance.taken) - toHalf(req.days);
+    // Never clamp: drift between requests and the balance must surface, and the transaction rolls back.
+    if (taken < 0) throw new ConflictError("LEAVE_BALANCE_INCONSISTENT", "The leave balance does not match this request; ask HR to review it");
+    await setBalanceTaken(tx, balance.id, fromHalf(taken));
+  }
+  const updated = await updateRequestStatus(tx, req.id, req.status as LeaveStatus, {
+    status: "cancelled",
+    ...(actor.userId ? { cancelledBy: actor.userId } : {}),
+    ...(opts.decisionNote !== undefined ? { decisionNote: opts.decisionNote } : {}),
+  });
+  if (!updated) throw notPending();
+  await appendLeaveStep(tx, {
+    tenantId,
+    requestId: req.id,
+    actorUserId: actor.userId,
+    actorEmployeeId: actor.employeeId,
+    decision: "cancelled",
+    note: opts.note,
+  });
+  await recordAudit(tx, actor.audit, {
+    action: "leave.cancelled",
+    entityType: "leave_request",
+    entityId: req.id,
+    before: { status: req.status },
+    after: audited(updated),
+  });
+  if (wasApproved) {
+    await publishEvent(tx, tenantId, "LeaveCancelled", {
+      requestId: req.id,
+      employeeId: req.employeeId,
+      fromDate: req.fromDate,
+      toDate: req.toDate,
+    });
+  }
+}
+
+/**
  * Cancels a request. Pending: the applicant or a `hrm.leave.manage` holder covering them. Approved: the
  * applicant only while `fromDate >= today` (tenant timezone), a manage holder at any time; the taken days
  * are returned and `LeaveCancelled` is published.
@@ -308,32 +370,7 @@ export async function cancelLeave(ctx: RequestContext, id: string, input: unknow
         }
       }
 
-      if (wasApproved) {
-        const type = (await findLeaveTypeRow(tx, req.leaveTypeId))!;
-        const balance = await ensureBalanceForUpdate(tx, ctx.tenantId, emp, type, Number(req.fromDate.slice(0, 4)));
-        const taken = toHalf(balance.taken) - toHalf(req.days);
-        // Never clamp: drift between requests and the balance must surface, and the transaction rolls back.
-        if (taken < 0) throw new ConflictError("LEAVE_BALANCE_INCONSISTENT", "The leave balance does not match this request; ask HR to review it");
-        await setBalanceTaken(tx, balance.id, fromHalf(taken));
-      }
-      const updated = await updateRequestStatus(tx, id, req.status as LeaveStatus, { status: "cancelled", cancelledBy: ctx.userId });
-      if (!updated) throw notPending();
-      await step(tx, ctx, id, "cancelled", data.note ?? null);
-      await recordAudit(tx, ctx, {
-        action: "leave.cancelled",
-        entityType: "leave_request",
-        entityId: id,
-        before: { status: req.status },
-        after: audited(updated),
-      });
-      if (wasApproved) {
-        await publishEvent(tx, ctx.tenantId, "LeaveCancelled", {
-          requestId: id,
-          employeeId: req.employeeId,
-          fromDate: req.fromDate,
-          toDate: req.toDate,
-        });
-      }
+      await cancelLockedRequest(tx, actorOf(ctx), emp, req, { note: data.note ?? null });
       return viewOf(tx, id);
     },
     db,
