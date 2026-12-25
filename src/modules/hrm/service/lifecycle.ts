@@ -21,14 +21,16 @@ import {
   type EmployeeRow,
 } from "../repo/employeeRepo";
 import { insertHistory } from "../repo/historyRepo";
+import { lockTenantScope } from "../repo/lock";
 import {
   clearDepartmentHeads,
   findCase,
   findOpenCase,
   insertCase,
   listCaseRows,
+  listOpenCases,
   listOpenExitCases,
-  updateCase,
+  updateOpenCase,
   type CaseRow,
 } from "../repo/lifecycleRepo";
 import {
@@ -81,6 +83,20 @@ const asId = (id: string, err: () => Error = notFound): string => {
 };
 const fieldError = (field: string, message: string) => new ValidationError({ [field]: [message] });
 
+const MAX_FUTURE_DAYS = 366;
+
+/** Closes an open case; a concurrent close makes this a conflict instead of a silent overwrite. */
+async function closeOrUpdate(tx: Tx, id: string, patch: Parameters<typeof updateOpenCase>[2]): Promise<CaseRow> {
+  const r = await updateOpenCase(tx, id, patch);
+  if (!r) throw new ConflictError("CASE_CLOSED", "This case is already closed");
+  return r;
+}
+
+function addDays(date: string, days: number): string {
+  const [y, m, d] = date.split("-").map(Number) as [number, number, number];
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+}
+
 function todayIn(timeZone: string): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 }
@@ -98,6 +114,7 @@ async function openCaseFor(tx: Tx, ctx: RequestContext, caseId: string): Promise
   if (!c) throw caseNotFound();
   const emp = await findEmployeeInScope(tx, ctx, MANAGE, c.employeeId);
   if (!emp) throw caseNotFound();
+  if (EXITED.includes(emp.status)) throw new ConflictError("EMPLOYEE_EXITED", "This employee has left");
   if (c.status !== "open") throw new ConflictError("CASE_CLOSED", "This case is already closed");
   return { c, emp };
 }
@@ -122,8 +139,16 @@ export async function startLifecycleCase(
       if (await findOpenCase(tx, employeeId, data.type)) {
         throw new ConflictError("CASE_ALREADY_OPEN", "An open case of this type already exists");
       }
-      if (isExit && data.lastWorkingDay! < emp.joinedOn) {
-        throw fieldError("lastWorkingDay", "Last working day cannot be before the joining date");
+      if (isExit) {
+        const limit = addDays(todayIn(await tenantTimezone(tx, ctx.tenantId)), MAX_FUTURE_DAYS);
+        if (data.lastWorkingDay! < emp.joinedOn) {
+          throw fieldError("lastWorkingDay", "Last working day cannot be before the joining date");
+        }
+        if (data.lastWorkingDay! > limit) throw fieldError("lastWorkingDay", "Last working day is too far in the future");
+        if (data.noticeDate && data.noticeDate < emp.joinedOn) {
+          throw fieldError("noticeDate", "Notice date cannot be before the joining date");
+        }
+        if (data.noticeDate && data.noticeDate > limit) throw fieldError("noticeDate", "Notice date is too far in the future");
       }
       const row = await insertCase(tx, {
         tenantId: ctx.tenantId,
@@ -169,6 +194,7 @@ export async function toggleChecklistItem(
   return withTenant(
     ctx.tenantId,
     async (tx) => {
+      await lockTenantKey(tx, ctx.tenantId, "employees");
       const { c } = await openCaseFor(tx, ctx, caseId);
       const list = c.checklist as ChecklistItem[];
       if (!list.some((i) => i.key === key)) throw fieldError("itemKey", "Unknown checklist item");
@@ -177,7 +203,7 @@ export async function toggleChecklistItem(
           ? i
           : { ...i, done: flag, doneAt: flag ? new Date().toISOString() : null, doneBy: flag ? ctx.userId : null },
       );
-      const row = await updateCase(tx, caseId, { checklist: next });
+      const row = await closeOrUpdate(tx, caseId, { checklist: next });
       await recordAudit(tx, ctx, {
         action: "lifecycle.checklist_toggled",
         entityType: "lifecycle_case",
@@ -211,7 +237,10 @@ export async function completeLifecycleCase(
   await withTenant(
     ctx.tenantId,
     async (tx) => {
+      // Same order as the CSV import (employees, then departments): no deadlock, and a department
+      // cannot be handed to an employee who is exiting in parallel.
       await lockTenantKey(tx, ctx.tenantId, "employees");
+      await lockTenantScope(tx, ctx.tenantId, "departments");
       const { c, emp } = await openCaseFor(tx, ctx, caseId);
       if (c.type !== "resignation" && data.exitStatus !== undefined) {
         throw fieldError("exitStatus", "Only a resignation can be completed as resigned or retired");
@@ -219,7 +248,7 @@ export async function completeLifecycleCase(
       if (c.type === "onboarding") {
         const open = (c.checklist as ChecklistItem[]).filter((i) => !i.done);
         if (open.length) throw new ConflictError("CHECKLIST_INCOMPLETE", "Every checklist item must be done first");
-        await updateCase(tx, caseId, { status: "completed", completedAt: new Date() });
+        await closeOrUpdate(tx, caseId, { status: "completed", completedAt: new Date() });
         await recordAudit(tx, ctx, {
           action: "lifecycle.completed",
           entityType: "lifecycle_case",
@@ -230,13 +259,23 @@ export async function completeLifecycleCase(
       }
 
       if (EXITED.includes(emp.status)) throw new ConflictError("EMPLOYEE_EXITED", "This employee has left");
+      const today = todayIn(await tenantTimezone(tx, ctx.tenantId));
+      if (c.lastWorkingDay! > today) {
+        throw new ConflictError("LAST_DAY_IN_FUTURE", "The last working day has not been reached yet");
+      }
       const status = c.type === "termination" ? "terminated" : (data.exitStatus ?? "resigned");
       const leftOn = c.lastWorkingDay!;
       await updateEmployeeRow(tx, emp.id, { status, leftOn });
-      await updateCase(tx, caseId, { status: "completed", completedAt: new Date(), exitStatus: status });
-      // Any other open exit case for the same person is moot now.
-      for (const other of await listOpenExitCases(tx, emp.id)) {
-        if (other.id !== caseId) await updateCase(tx, other.id, { status: "cancelled" });
+      await closeOrUpdate(tx, caseId, { status: "completed", completedAt: new Date(), exitStatus: status });
+      // The record is read-only from now on: every other open case of the person is cancelled.
+      for (const other of await listOpenCases(tx, emp.id)) {
+        await closeOrUpdate(tx, other.id, { status: "cancelled" });
+        await recordAudit(tx, ctx, {
+          action: "lifecycle.cancelled",
+          entityType: "lifecycle_case",
+          entityId: other.id,
+          after: { employeeId: emp.id, type: other.type, reason: "employee_exited" },
+        });
       }
       await insertHistory(tx, {
         tenantId: ctx.tenantId,
@@ -284,7 +323,7 @@ export async function cancelLifecycleCase(ctx: RequestContext, caseId: string, d
     async (tx) => {
       await lockTenantKey(tx, ctx.tenantId, "employees");
       const { c, emp } = await openCaseFor(tx, ctx, caseId);
-      await updateCase(tx, caseId, { status: "cancelled" });
+      await closeOrUpdate(tx, caseId, { status: "cancelled" });
       let restored = false;
       if (c.type !== "onboarding" && emp.status === "on_notice" && (await listOpenExitCases(tx, emp.id)).length === 0) {
         await updateEmployeeRow(tx, emp.id, { status: "active" });

@@ -85,8 +85,15 @@ export default async function EmployeePage({ params }: { params: Promise<{ id: s
       const e = await getEmployee(ctx, id);
       const history = await listEmploymentHistory(ctx, id);
       const exited = EXITED.includes(e.status);
-      const canReadLifecycle = ctx.permissions.has("hrm.lifecycle.read");
-      const cases: LifecycleCase[] = canReadLifecycle ? await listLifecycleCases(ctx, id) : [];
+      // Lifecycle read scope may be narrower than employee read scope: hide the section, never 404 the page.
+      let cases: LifecycleCase[] | null = null;
+      if (ctx.permissions.has("hrm.lifecycle.read")) {
+        try {
+          cases = await listLifecycleCases(ctx, id);
+        } catch (err) {
+          if (!(err instanceof NotFoundError)) throw err;
+        }
+      }
       const canUpdate = ctx.permissions.has("hrm.employee.update");
       const initials = `${e.firstName.charAt(0)}${e.lastName.charAt(0)}`.toUpperCase();
       return (
@@ -144,7 +151,7 @@ export default async function EmployeePage({ params }: { params: Promise<{ id: s
             <EmergencyContacts employeeId={e.id} contacts={e.emergencyContacts} canEdit={canUpdate && !exited} />
           </Section>
 
-          {canReadLifecycle && (
+          {cases && (
             <Section id="lifecycle" title="Lifecycle">
               <Lifecycle
                 employeeId={e.id}

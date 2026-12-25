@@ -2,10 +2,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { newId } from "@/lib/ids";
-import { auditLogs, memberships, outboxEvents } from "@/modules/core/db/schema";
+import { auditLogs, membershipRoles, memberships, outboxEvents, rolePermissions, roles } from "@/modules/core/db/schema";
+import { defaultContextCache } from "@/modules/core/tenancy/contextCache";
 import { seedCatalogs } from "@/modules/core/tenancy/seed";
 import { departments, employees, lifecycleCases } from "@/modules/hrm/db/schema";
-import { createEmployee, listEmploymentHistory } from "@/modules/hrm/service/employees";
+import { createEmployee, listEmploymentHistory, updateEmployee } from "@/modules/hrm/service/employees";
 import {
   cancelLifecycleCase,
   completeLifecycleCase,
@@ -14,7 +15,9 @@ import {
   startLifecycleCase,
   toggleChecklistItem,
 } from "@/modules/hrm/service/lifecycle";
-import { provision } from "./helpers/membersFixture";
+import { updateDepartment } from "@/modules/hrm/service/departments";
+import { ctxFor } from "./helpers/ctx";
+import { mkUser, provision } from "./helpers/membersFixture";
 import { ctxWithHrm, mkDepartment, mkEmployee } from "./helpers/hrmFixtures";
 import { asTenant, createTestDatabase, rejection, type TestDatabase } from "./helpers/db";
 
@@ -275,7 +278,7 @@ describe("hrm lifecycle service", () => {
     await expect(createEmployee(ctx, person, t.appDb)).resolves.toBeTruthy();
   });
 
-  it("concurrent exit of two people serialises with creates at the limit", async () => {
+  it("completing the same case twice in parallel exits once", async () => {
     const tenantId = await newTenant();
     const ctx = await ctxWithHrm(t, tenantId, ALL);
     const id = await emp(tenantId);
@@ -285,5 +288,129 @@ describe("hrm lifecycle service", () => {
     expect(await events(tenantId, "EmployeeExited")).toHaveLength(1);
     const rows = await asTenant(t.migratorDb, tenantId, (tx) => tx.select().from(lifecycleCases));
     expect(rows).toHaveLength(1);
+  });
+
+  const ago = (days: number) => new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+
+  it("rejects dates too far ahead and a notice date before joining", async () => {
+    const tenantId = await newTenant();
+    const ctx = await ctxWithHrm(t, tenantId, ALL);
+    const id = await emp(tenantId, { joinedOn: "2026-02-10" });
+    expect(await rejection(startLifecycleCase(ctx, id, resign({ lastWorkingDay: ago(400) }), t.appDb))).toBeInstanceOf(ValidationError);
+    expect(await rejection(startLifecycleCase(ctx, id, resign({ noticeDate: "2026-02-01", lastWorkingDay: "2026-03-01" }), t.appDb))).toBeInstanceOf(ValidationError);
+    await expect(startLifecycleCase(ctx, id, resign({ noticeDate: "2026-02-10", lastWorkingDay: ago(300) }), t.appDb)).resolves.toBeTruthy();
+  });
+
+  it("cannot complete an exit before the last working day", async () => {
+    const tenantId = await newTenant();
+    const ctx = await ctxWithHrm(t, tenantId, ALL);
+    const id = await emp(tenantId);
+    const c = await startLifecycleCase(ctx, id, resign({ noticeDate: undefined, lastWorkingDay: ago(10) }), t.appDb);
+    expect(((await rejection(completeLifecycleCase(ctx, c.id, {}, t.appDb))) as ConflictError).code).toBe("LAST_DAY_IN_FUTURE");
+    expect((await row(tenantId, id)).status).toBe("on_notice");
+    const d = await emp(tenantId);
+    const today0 = await startLifecycleCase(ctx, d, resign({ noticeDate: undefined, lastWorkingDay: today() }), t.appDb);
+    await completeLifecycleCase(ctx, today0.id, {}, t.appDb);
+    expect((await row(tenantId, d)).status).toBe("resigned");
+  });
+
+  it("exit cancels every other open case (audited) and the cases become immutable", async () => {
+    const tenantId = await newTenant();
+    const ctx = await ctxWithHrm(t, tenantId, ALL);
+    const id = await emp(tenantId);
+    const onb = await startLifecycleCase(ctx, id, { type: "onboarding" }, t.appDb);
+    const r = await startLifecycleCase(ctx, id, resign(), t.appDb);
+    await completeLifecycleCase(ctx, r.id, {}, t.appDb);
+    const cases = await listLifecycleCases(ctx, id, t.appDb);
+    expect(cases.find((c) => c.id === onb.id)!.status).toBe("cancelled");
+    expect(await audits(tenantId, "lifecycle.cancelled")).toHaveLength(1);
+    for (const p of [
+      toggleChecklistItem(ctx, onb.id, "contract_signed", true, t.appDb),
+      completeLifecycleCase(ctx, onb.id, {}, t.appDb),
+      cancelLifecycleCase(ctx, onb.id, t.appDb),
+    ]) {
+      expect(((await rejection(p)) as ConflictError).code).toBe("EMPLOYEE_EXITED");
+    }
+  });
+
+  it("two parallel toggles of different items both persist", async () => {
+    const tenantId = await newTenant();
+    const ctx = await ctxWithHrm(t, tenantId, ALL);
+    const id = await emp(tenantId);
+    const c = await startLifecycleCase(ctx, id, { type: "onboarding" }, t.appDb);
+    await Promise.all(c.checklist.map((i) => toggleChecklistItem(ctx, c.id, i.key, true, t.appDb)));
+    const [after] = await listLifecycleCases(ctx, id, t.appDb);
+    expect(after!.checklist.every((i) => i.done)).toBe(true);
+  });
+
+  it("a toggle racing completion never changes a completed case", async () => {
+    for (let n = 0; n < 4; n++) {
+      const tenantId = await newTenant();
+      const ctx = await ctxWithHrm(t, tenantId, ALL);
+      const id = await emp(tenantId);
+      const c = await startLifecycleCase(ctx, id, { type: "onboarding" }, t.appDb);
+      await doAll(ctx, c);
+      await Promise.allSettled([
+        toggleChecklistItem(ctx, c.id, "contract_signed", false, t.appDb),
+        completeLifecycleCase(ctx, c.id, {}, t.appDb),
+      ]);
+      const [after] = await listLifecycleCases(ctx, id, t.appDb);
+      if (after!.status === "completed") expect(after!.checklist.every((i) => i.done)).toBe(true);
+      else expect(after!.status).toBe("open");
+    }
+  });
+
+  it("an update racing the exit never leaves a half-state; later updates get EMPLOYEE_EXITED", async () => {
+    const tenantId = await newTenant();
+    const ctx = await ctxWithHrm(t, tenantId, [...ALL, "hrm.employee.update"]);
+    const id = await emp(tenantId);
+    const c = await startLifecycleCase(ctx, id, resign(), t.appDb);
+    await Promise.allSettled([
+      updateEmployee(ctx, id, { phone: "+94771234567" }, {}, t.appDb),
+      completeLifecycleCase(ctx, c.id, {}, t.appDb),
+    ]);
+    expect(await row(tenantId, id)).toMatchObject({ status: "resigned", leftOn: "2026-03-01" });
+    expect(((await rejection(updateEmployee(ctx, id, { phone: "+94771234568" }, {}, t.appDb))) as ConflictError).code).toBe("EMPLOYEE_EXITED");
+  });
+
+  it("a department cannot keep an exiting employee as head when assignment races the exit", async () => {
+    for (let n = 0; n < 5; n++) {
+      const tenantId = await newTenant();
+      const ctx = await ctxWithHrm(t, tenantId, [...ALL, "hrm.department.manage"]);
+      const x = await emp(tenantId);
+      const dept = await mkDepartment(t, tenantId);
+      const c = await startLifecycleCase(ctx, x, resign(), t.appDb);
+      await Promise.allSettled([
+        updateDepartment(ctx, dept, { headEmployeeId: x }, t.appDb),
+        completeLifecycleCase(ctx, c.id, {}, t.appDb),
+      ]);
+      expect((await row(tenantId, x)).status).toBe("resigned");
+      const ds = await asTenant(t.migratorDb, tenantId, (tx) => tx.select().from(departments));
+      expect(ds.some((d) => d.headEmployeeId === x)).toBe(false);
+    }
+  });
+
+  it("a department-scope head loses the headed department on exit (real context cache)", async () => {
+    const tenantId = await newTenant();
+    const ctx = await ctxWithHrm(t, tenantId, ALL);
+    const own = await mkDepartment(t, tenantId);
+    const headed = await mkDepartment(t, tenantId);
+    const head = await emp(tenantId, { departmentId: own });
+    await asTenant(t.migratorDb, tenantId, (tx) => tx.update(departments).set({ headEmployeeId: head }).where(eq(departments.id, headed)));
+    const userId = await mkUser(t, "head");
+    const membershipId = newId();
+    const roleId = newId();
+    await asTenant(t.migratorDb, tenantId, async (tx) => {
+      await tx.insert(memberships).values({ id: membershipId, tenantId, userId, status: "active", employeeId: head });
+      await tx.insert(roles).values({ id: roleId, tenantId, key: `r_${roleId}`, name: "scoped" });
+      await tx.insert(rolePermissions).values({ tenantId, roleId, permissionCode: "hrm.employee.read", scope: "department" });
+      await tx.insert(membershipRoles).values({ tenantId, membershipId, roleId });
+    });
+    const before = await ctxFor(t, userId, tenantId, defaultContextCache);
+    expect([...before.departmentIds!].sort()).toEqual([own, headed].sort());
+    const c = await startLifecycleCase(ctx, head, resign(), t.appDb);
+    await completeLifecycleCase(ctx, c.id, {}, t.appDb);
+    const after = await ctxFor(t, userId, tenantId, defaultContextCache);
+    expect([...after.departmentIds!]).not.toContain(headed);
   });
 });
