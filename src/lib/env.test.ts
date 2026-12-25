@@ -97,4 +97,12 @@ describe("parseEnv", () => {
       /NODE_ENV/,
     );
   });
+
+  it("defaults TRUSTED_PROXY_COUNT to 1 and validates it", () => {
+    expect(parseEnv(valid).TRUSTED_PROXY_COUNT).toBe(1);
+    expect(parseEnv({ ...valid, TRUSTED_PROXY_COUNT: "0" }).TRUSTED_PROXY_COUNT).toBe(0);
+    expect(parseEnv({ ...valid, TRUSTED_PROXY_COUNT: "2" }).TRUSTED_PROXY_COUNT).toBe(2);
+    expect(() => parseEnv({ ...valid, TRUSTED_PROXY_COUNT: "-1" })).toThrowError(/TRUSTED_PROXY_COUNT/);
+    expect(() => parseEnv({ ...valid, TRUSTED_PROXY_COUNT: "x" })).toThrowError(/TRUSTED_PROXY_COUNT/);
+  });
 });

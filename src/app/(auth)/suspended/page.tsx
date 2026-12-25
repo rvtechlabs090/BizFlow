@@ -4,11 +4,13 @@ import { AuthHeading, Notice } from "@/components/forms/AuthCard";
 import { Button } from "@/components/ui/button";
 import { getAppDb, getSessionInfo } from "@/modules/core";
 import { logoutAction, switchWorkspaceFormAction } from "../../_actions/session";
+import { redirectUnlessSuspended } from "../../_lib/landing";
 import { getSessionToken } from "../../_lib/session";
 
 export const metadata: Metadata = { title: "Workspace unavailable" };
 
 export default async function SuspendedPage() {
+  await redirectUnlessSuspended();
   const info = await getSessionInfo(getAppDb(), await getSessionToken());
   if (!info) redirect("/login");
   const others = info.workspaces.filter((w) => w.tenantId !== info.activeTenantId);
