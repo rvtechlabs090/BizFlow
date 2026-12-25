@@ -5,8 +5,12 @@ import { redirect } from "next/navigation";
 import {
   addEmergencyContact,
   createEmployee,
+  deleteDocument,
   removeEmergencyContact,
+  removeEmployeePhoto,
+  setEmployeePhoto,
   updateEmployee,
+  uploadDocument,
 } from "@/modules/hrm";
 import { runAction, type ActionResult, type FormState } from "../../_lib/actionResult";
 import { friendlyFailure } from "../../_lib/errorMessages";
@@ -129,3 +133,72 @@ export async function removeEmergencyContactAction(employeeId: string, contactId
   if (r.ok) revalidatePath(`/employees/${eid}`);
   return friendlyFailure(r);
 }
+
+// --- Photos and documents (Phase 2A Task 8) ---
+const FILE_READ_LIMIT = 6_000_000;
+
+/** The uploaded file of `fd`, or a failure result when missing/too large to read. */
+async function readUpload(fd: FormData): Promise<{ data: Buffer; originalName: string } | ActionResult> {
+  const f = fd.get("file");
+  if (!(f instanceof File) || f.size === 0) return { ok: false, message: "Choose a file first.", fieldErrors: { file: "Choose a file first." } };
+  if (f.size > FILE_READ_LIMIT) return { ok: false, message: "The file is too large.", fieldErrors: { file: "The file is too large." } };
+  return { data: Buffer.from(await f.arrayBuffer()), originalName: f.name };
+}
+const isFailure = (u: { data: Buffer; originalName: string } | ActionResult): u is ActionResult => "ok" in u;
+
+export async function setEmployeePhotoAction(_prev: FormState, fd: FormData): Promise<FormState> {
+  const ctx = await getCtxOrRedirect();
+  const employeeId = formString(fd, "employeeId", 64);
+  if (!isUuid(employeeId)) return notFoundFailure();
+  const upload = await readUpload(fd);
+  if (isFailure(upload)) return friendlyFailure(upload);
+  const r = await runAction(
+    async () => {
+      await setEmployeePhoto(ctx, employeeId, upload);
+    },
+    { message: "Photo updated." },
+  );
+  if (r.ok) revalidatePath(`/employees/${employeeId}`);
+  return friendlyFailure(r);
+}
+
+export async function removeEmployeePhotoAction(employeeId: string): Promise<ActionResult> {
+  const ctx = await getCtxOrRedirect();
+  const eid = String(employeeId).slice(0, 64);
+  if (!isUuid(eid)) return notFoundFailure();
+  const r = await runAction<undefined>(async () => {
+    await removeEmployeePhoto(ctx, eid);
+  });
+  if (r.ok) revalidatePath(`/employees/${eid}`);
+  return friendlyFailure(r);
+}
+
+export async function uploadDocumentAction(_prev: FormState, fd: FormData): Promise<FormState> {
+  const ctx = await getCtxOrRedirect();
+  const employeeId = formString(fd, "employeeId", 64);
+  if (!isUuid(employeeId)) return notFoundFailure();
+  const values = { type: formString(fd, "type", 30), title: formString(fd, "title", 300).trim() };
+  const upload = await readUpload(fd);
+  if (isFailure(upload)) return friendlyFailure({ ...upload, values } as ActionResult);
+  const r = await runAction(
+    async () => {
+      await uploadDocument(ctx, employeeId, { ...values, visibleToEmployee: fd.get("visibleToEmployee") === "on" }, upload);
+    },
+    { values, message: "Document uploaded." },
+  );
+  if (r.ok) revalidatePath(`/employees/${employeeId}`);
+  return friendlyFailure(r);
+}
+
+export async function deleteDocumentAction(employeeId: string, documentId: string): Promise<ActionResult> {
+  const ctx = await getCtxOrRedirect();
+  const eid = String(employeeId).slice(0, 64);
+  const did = String(documentId).slice(0, 64);
+  if (!isUuid(eid) || !isUuid(did)) return notFoundFailure();
+  const r = await runAction<undefined>(async () => {
+    await deleteDocument(ctx, did);
+  });
+  if (r.ok) revalidatePath(`/employees/${eid}`);
+  return friendlyFailure(r);
+}
+// --- end Photos and documents ---
