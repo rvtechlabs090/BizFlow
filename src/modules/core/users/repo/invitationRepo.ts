@@ -189,7 +189,8 @@ export async function expirePendingByInviter(tx: Tx, userId: string, now: Date):
 
 /**
  * Links the employee to the membership unless the membership already has one or another
- * membership holds that employee (unique index, caught in a savepoint). True when linked.
+ * membership holds that employee (unique index) or the employee does not exist (FK); caught in a
+ * savepoint so the accept transaction survives. True when linked.
  */
 export async function linkEmployeeIfFree(
   tx: Tx,
@@ -206,8 +207,12 @@ export async function linkEmployeeIfFree(
       return rows.length === 1;
     });
   } catch (err) {
-    const e = err as { code?: unknown; cause?: { code?: unknown } };
-    if ((e.cause?.code ?? e.code) === "23505") return false;
+    const e = err as { code?: unknown; constraint?: unknown; cause?: { code?: unknown; constraint?: unknown } };
+    const code = e.cause?.code ?? e.code;
+    const constraint = e.cause?.constraint ?? e.constraint;
+    // Employee already linked elsewhere, or (with the employees FK) unknown to this tenant.
+    if (code === "23505" && (constraint === undefined || constraint === "memberships_tenant_employee_uniq")) return false;
+    if (code === "23503") return false;
     throw err;
   }
 }

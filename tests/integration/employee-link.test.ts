@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { newId } from "@/lib/ids";
 import { ConflictError, ForbiddenError, NotFoundError } from "@/lib/errors";
 import { memberships } from "@/modules/core/db/schema";
@@ -10,7 +10,7 @@ import { setMembershipEmployee } from "@/modules/core/users/service/employeeLink
 import { acceptInvitation, inviteUser } from "@/modules/core/users/service/invitations";
 import { ContextCache } from "@/modules/core/tenancy/contextCache";
 import { ctxFor as realCtxFor } from "./helpers/ctx";
-import { addMember, auditRows, ctxFor, provision, roleIdByKey } from "./helpers/membersFixture";
+import { ALL_CODES, addMember, auditRows, ctxFor, provision, roleIdByKey } from "./helpers/membersFixture";
 import { asTenant, createTestDatabase, rejection, type TestDatabase } from "./helpers/db";
 
 const STRONG = "purple monkey dishwasher";
@@ -40,15 +40,16 @@ describe("employee login link", () => {
     const cache = new ContextCache();
     expect((await realCtxFor(t, m.userId, p.tenantId, cache)).employeeId).toBeUndefined();
 
-    await setMembershipEmployee(p.ownerCtx, m.membershipId, emp, t.appDb);
+    await setMembershipEmployee(p.ownerCtx, m.membershipId, emp, t.appDb, cache);
     expect(await employeeOf(p.tenantId, m.membershipId)).toBe(emp);
-    // Invalidation hits the default cache; a fresh cache sees the new link.
-    expect((await realCtxFor(t, m.userId, p.tenantId)).employeeId).toBe(emp);
+    // Same (warm) cache: only invalidation makes the new link visible.
+    expect((await realCtxFor(t, m.userId, p.tenantId, cache)).employeeId).toBe(emp);
     expect(await auditRows(t, p.tenantId, "membership.employee_linked")).toHaveLength(1);
 
-    await setMembershipEmployee(p.ownerCtx, m.membershipId, null, t.appDb);
-    expect(await employeeOf(p.tenantId, m.membershipId)).toBeNull();
-    expect((await realCtxFor(t, m.userId, p.tenantId)).employeeId).toBeUndefined();
+    // (default cache path is exercised by the unlink below via a fresh cache)
+    expect((await realCtxFor(t, m.userId, p.tenantId, cache)).employeeId).toBe(emp);
+    await setMembershipEmployee(p.ownerCtx, m.membershipId, null, t.appDb, cache);
+    expect((await realCtxFor(t, m.userId, p.tenantId, cache)).employeeId).toBeUndefined();
     expect(await auditRows(t, p.tenantId, "membership.employee_unlinked")).toHaveLength(1);
   });
 
@@ -57,6 +58,18 @@ describe("employee login link", () => {
     const err = await rejection(setMembershipEmployee(p.ownerCtx, p.ownerMembershipId, newId(), t.appDb));
     expect(err).toBeInstanceOf(ConflictError);
     expect((err as ConflictError).code).toBe("SELF_LINK_CHANGE");
+    expect(await employeeOf(p.tenantId, p.ownerMembershipId)).toBeNull();
+    expect(await auditRows(t, p.tenantId, "membership.employee_linked")).toHaveLength(0);
+  });
+
+  it("rejects changing your own link when the id is upper-cased", async () => {
+    const p = await provision(t);
+    const err = await rejection(
+      setMembershipEmployee(p.ownerCtx, p.ownerMembershipId.toUpperCase(), newId(), t.appDb),
+    );
+    expect((err as ConflictError).code).toBe("SELF_LINK_CHANGE");
+    expect(await employeeOf(p.tenantId, p.ownerMembershipId)).toBeNull();
+    expect(await auditRows(t, p.tenantId, "membership.employee_linked")).toHaveLength(0);
   });
 
   it("needs core.user.manage", async () => {
@@ -74,6 +87,9 @@ describe("employee login link", () => {
     const foreign = await addMember(t, b.tenantId, ["employee"]);
     expect(await rejection(setMembershipEmployee(a.ownerCtx, foreign.membershipId, newId(), t.appDb))).toBeInstanceOf(NotFoundError);
     expect(await rejection(setMembershipEmployee(a.ownerCtx, "not-a-uuid", newId(), t.appDb))).toBeInstanceOf(NotFoundError);
+    expect(await employeeOf(b.tenantId, foreign.membershipId)).toBeNull();
+    expect(await auditRows(t, a.tenantId, "membership.employee_linked")).toHaveLength(0);
+    expect(await auditRows(t, b.tenantId, "membership.employee_linked")).toHaveLength(0);
   });
 
   it("one employee cannot be linked to two logins", async () => {
@@ -102,6 +118,21 @@ describe("employee login link", () => {
     await flushPendingMail();
     return { email, token: tokenOf(mailer.outbox[mailer.outbox.length - 1]!.text) };
   }
+  it("invite with employeeId needs core.user.manage as well as core.user.invite", async () => {
+    const p = await provision(t);
+    const roleIds = [await roleIdByKey(t, p.tenantId, "employee")];
+    const base = { tenantId: p.tenantId, userId: p.ownerUserId, membershipId: p.ownerMembershipId };
+    const inviteOnly = ctxFor(base, ALL_CODES.filter((c) => c !== "core.user.manage"));
+    const err = await rejection(
+      inviteUser(inviteOnly, createMemoryMailer(), { email: `x${++n}@example.com`, roleIds, employeeId: newId() }, t.appDb),
+    );
+    expect((err as ForbiddenError).code).toBe("PERMISSION_DENIED");
+    // without employeeId, invite alone is fine
+    await inviteUser(inviteOnly, createMemoryMailer(), { email: `y${++n}@example.com`, roleIds }, t.appDb);
+    const both = ctxFor(base, ALL_CODES);
+    await inviteUser(both, createMemoryMailer(), { email: `z${++n}@example.com`, roleIds, employeeId: newId() }, t.appDb);
+  });
+
   const membershipByEmail = (tenantId: string) =>
     asTenant(t.migratorDb, tenantId, (tx) => tx.select().from(memberships));
 
@@ -125,6 +156,35 @@ describe("employee login link", () => {
     const all = await membershipByEmail(p.tenantId);
     expect(all.filter((x) => x.employeeId === emp)).toHaveLength(1);
     expect(all.filter((x) => x.tenantId === p.tenantId)).toHaveLength(3);
+    expect(await auditRows(t, p.tenantId, "invitation.link_skipped")).toHaveLength(1);
+  });
+});
+
+describe("employee link on accept: unknown employee (FK present)", () => {
+  let t: TestDatabase;
+  beforeAll(async () => {
+    t = await createTestDatabase();
+    await seedCatalogs(t.migratorDb);
+    // Stand-in for the employees FK that HRM adds: employee ids must exist in a side table.
+    await t.migratorDb.execute(sql`create table tmp_employees (id uuid primary key)`);
+    await t.migratorDb.execute(
+      sql`alter table memberships add constraint memberships_tmp_employee_fk foreign key (employee_id) references tmp_employees(id)`,
+    );
+  });
+  afterAll(async () => {
+    await t?.drop();
+  });
+
+  it("an employee that does not exist skips the link but the accept succeeds", async () => {
+    const p = await provision(t);
+    const mailer = createMemoryMailer();
+    const roleIds = [await roleIdByKey(t, p.tenantId, "employee")];
+    await inviteUser(p.ownerCtx, mailer, { email: "ghost@example.com", roleIds, employeeId: newId() }, t.appDb);
+    await flushPendingMail();
+    const token = tokenOf(mailer.outbox[mailer.outbox.length - 1]!.text);
+    expect((await acceptInvitation(t.appDb, { token, name: "Ghost", password: STRONG })).ok).toBe(true);
+    const rows = await asTenant(t.migratorDb, p.tenantId, (tx) => tx.select().from(memberships));
+    expect(rows.filter((m) => m.tenantId === p.tenantId && m.employeeId !== null)).toHaveLength(0);
     expect(await auditRows(t, p.tenantId, "invitation.link_skipped")).toHaveLength(1);
   });
 });

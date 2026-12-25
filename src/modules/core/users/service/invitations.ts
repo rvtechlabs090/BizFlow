@@ -64,6 +64,8 @@ export async function inviteUser(
   now: () => Date = () => new Date(),
 ): Promise<{ invitationId: string }> {
   assertPermission(ctx, "core.user.invite");
+  // Linking an employee is the same power as setMembershipEmployee.
+  if (input?.employeeId !== undefined) assertPermission(ctx, "core.user.manage");
   const data = parseOrThrow(inviteSchema, input);
   const at = now();
 
@@ -177,6 +179,9 @@ function parseToken(token: unknown): { tenantId: string; secret: string } | null
  * unverified account is taken over (name and password replaced, verified, sessions revoked, pending
  * verify/reset tokens invalidated) so a pre-registering attacker cannot keep access. A VERIFIED
  * existing user only gets the membership; their password and name are never touched.
+ * If the invitation carries an employee id, the new membership is linked to it when that employee is
+ * still unlinked; otherwise (already linked, or unknown) the accept still succeeds, unlinked, and
+ * `invitation.link_skipped` is audited.
  * Single transaction; the token is consumed atomically.
  */
 export async function acceptInvitation(

@@ -91,6 +91,32 @@ describe("context enrichers", () => {
     expect((err as Error).message).toBe("boom");
   });
 
+  it("a throwing enricher does not poison the cache", async () => {
+    const cache = new ContextCache();
+    let fail = true;
+    const flaky: ContextEnricher = {
+      name: "flaky",
+      async load() {
+        if (fail) throw new Error("boom");
+        return { departmentIds: ["d9"] };
+      },
+    };
+    await expect(ctxFor(t, ownerUserId, tenantId, cache, [flaky])).rejects.toThrow("boom");
+    fail = false;
+    expect((await ctxFor(t, ownerUserId, tenantId, cache, [flaky])).departmentIds).toEqual(["d9"]);
+  });
+
+  it("mutating a returned context does not change the cached bundle", async () => {
+    const cache = new ContextCache();
+    const e = [fake("a", ["d1"], ["b1"])];
+    const first = await ctxFor(t, ownerUserId, tenantId, cache, e);
+    (first.departmentIds as string[]).push("evil");
+    (first.branchIds as string[]).length = 0;
+    const second = await ctxFor(t, ownerUserId, tenantId, cache, e);
+    expect(second.departmentIds).toEqual(["d1"]);
+    expect(second.branchIds).toEqual(["b1"]);
+  });
+
   it("registered enrichers are used by default and re-registering a name replaces it", async () => {
     registerContextEnricher(fake("reg", ["old"], []));
     registerContextEnricher(fake("reg", ["new"], []));
