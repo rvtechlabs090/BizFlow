@@ -17,6 +17,7 @@ import {
   rolesForMemberships,
   setMembershipStatus,
 } from "../repo/memberRepo";
+import { expirePendingByInviter } from "../repo/invitationRepo";
 import { listMembersSchema, MAX_PAGE_SIZE, memberRolesSchema, parseOrThrow } from "../validation/schemas";
 import { assertCanGrantRoles, callerIsOwner, requireTenantRoles } from "./shared";
 
@@ -150,7 +151,8 @@ export async function setMemberRoles(
  * Disables a membership (needs `core.user.manage`); the member's next request fails because
  * membership status is read fresh, and the permission cache entry is dropped. Disabling a member
  * who holds Owner requires the caller to be an Owner (OWNER_ROLE_RESTRICTED) and never removes the
- * last active Owner (LAST_OWNER). Disabling an already-disabled member is a no-op.
+ * last active Owner (LAST_OWNER). Disabling an already-disabled member is a no-op. Pending invitations the member sent are expired
+ * in the same transaction (audited as `invitation.revoked_on_offboarding`, count only).
  */
 export async function disableMember(
   ctx: RequestContext,
@@ -158,6 +160,7 @@ export async function disableMember(
   db: Db = getAppDb(),
 ): Promise<void> {
   assertPermission(ctx, "core.user.manage");
+  const at = new Date();
   const targetId = await withTenant(
     ctx.tenantId,
     async (tx) => {
@@ -179,6 +182,16 @@ export async function disableMember(
         before: { status: target.status },
         after: { status: "disabled" },
       });
+      // Offboarding: the member's outstanding invitations must not outlive them.
+      const expired = await expirePendingByInviter(tx, target.userId, at);
+      if (expired > 0) {
+        await recordAudit(tx, ctx, {
+          action: "invitation.revoked_on_offboarding",
+          entityType: "membership",
+          entityId: target.id,
+          after: { count: expired },
+        });
+      }
       return target.id;
     },
     db,

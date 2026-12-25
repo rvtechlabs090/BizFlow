@@ -95,6 +95,35 @@ describe("dashboard summary and shell info", () => {
     expect(s.memberCount).toBe(3); // owner + the two members created in this test
   });
 
+  it("honours the scope of core.audit.read: all tenant-wide, own only the caller's rows, other scopes omitted", async () => {
+    const c = await provisionWithOwner(t, "Scope Co", "starter");
+    const ctxC = await ctxFor(t, c.ownerUserId, c.tenantId);
+    const other = await mkUser(t, "Other Actor");
+    await withTenant(
+      c.tenantId,
+      async (tx) => {
+        await recordAudit(tx, { ...ctxC, userId: other }, { action: "scope.other_actor", entityType: "test" });
+        await recordAudit(tx, ctxC, { action: "scope.my_action", entityType: "test" });
+      },
+      t.appDb,
+    );
+    const withScope = (scope: "all" | "own" | "department" | "branch"): RequestContext => ({
+      ...ctxC,
+      permissions: new Map([
+        ["core.dashboard.read", "all"],
+        ["core.audit.read", scope],
+      ]),
+    });
+    const all = await getDashboardSummary(withScope("all"), t.appDb);
+    expect(all.recentAudit!.some((e) => e.action === "scope.other_actor")).toBe(true);
+    const own = await getDashboardSummary(withScope("own"), t.appDb);
+    expect(own.recentAudit!.length).toBeGreaterThan(0);
+    expect(own.recentAudit!.some((e) => e.action === "scope.my_action")).toBe(true);
+    expect(own.recentAudit!.some((e) => e.action === "scope.other_actor")).toBe(false);
+    expect((await getDashboardSummary(withScope("department"), t.appDb)).recentAudit).toBeNull();
+    expect((await getDashboardSummary(withScope("branch"), t.appDb)).recentAudit).toBeNull();
+  });
+
   it("masks platform-admin actors as BizOS Support", async () => {
     const c = await provisionWithOwner(t, "Mask Co", "starter");
     const ctxC = await ctxFor(t, c.ownerUserId, c.tenantId);

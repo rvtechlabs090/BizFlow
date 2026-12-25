@@ -162,3 +162,26 @@ export async function takeOverUnverifiedUser(
     .returning({ id: users.id });
   return rows.length === 1;
 }
+
+/** The user's membership in the current tenant, only when both membership and user are active. */
+export async function findActiveMembershipForUser(tx: Tx, userId: string): Promise<{ id: string } | null> {
+  const [m] = await tx
+    .select({ id: memberships.id })
+    .from(memberships)
+    .innerJoin(users, eq(users.id, memberships.userId))
+    .where(and(eq(memberships.userId, userId), eq(memberships.status, "active"), eq(users.status, "active")));
+  return m ?? null;
+}
+
+/**
+ * Expires (expires_at = now) every pending invitation sent by `userId`; returns how many.
+ * Used on offboarding so a disabled member's outstanding links stop working.
+ */
+export async function expirePendingByInviter(tx: Tx, userId: string, now: Date): Promise<number> {
+  const rows = await tx
+    .update(invitations)
+    .set({ expiresAt: now, updatedAt: now })
+    .where(and(eq(invitations.invitedBy, userId), isNull(invitations.acceptedAt), gt(invitations.expiresAt, now)))
+    .returning({ id: invitations.id });
+  return rows.length;
+}

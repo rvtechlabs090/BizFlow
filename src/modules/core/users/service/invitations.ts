@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { env } from "@/lib/env";
 import { ConflictError, ForbiddenError } from "@/lib/errors";
-import { getAppDb, type Db } from "../../db/client";
+import { getAppDb, type Db, type Tx } from "../../db/client";
 import { recordAudit, type AuditContext } from "../../audit/audit";
 import { assertPermission } from "../../authz/assert";
 import type { RequestContext } from "../../tenancy/context";
@@ -18,6 +18,7 @@ import {
   attachRoles,
   consumeInvitation,
   countSeatsInUse,
+  findActiveMembershipForUser,
   findMailContext,
   findMaxUsers,
   findMembershipByUser,
@@ -31,10 +32,13 @@ import {
   findTenantStatus,
   takeOverUnverifiedUser,
 } from "../repo/invitationRepo";
-import { findRolesByIds } from "../repo/roleRepo";
+import { findOwnerRoleId, listMembershipRoleIds } from "../repo/memberRepo";
+import { findRolesByIds, listGrantsForRoles } from "../repo/roleRepo";
+import { widestScope } from "../../authz/scope";
 import { invitationEmail } from "../mailTemplates";
 import { acceptSchema, fieldValidationError, inviteSchema, parseOrThrow } from "../validation/schemas";
 import { assertCanGrantRoles, isOwnerRole, requireTenantRoles } from "./shared";
+import type { Scope } from "../../tenancy/context";
 
 export const INVITATION_TTL_MS = 7 * 24 * 3_600_000;
 
@@ -121,6 +125,32 @@ export async function inviteUser(
   return { invitationId: out.invitationId };
 }
 
+/**
+ * True while the inviter may still hand out the invited roles: they hold an ACTIVE membership
+ * (user active too) and their CURRENT permissions still cover every grant of the invited roles
+ * (an Owner covers everything). Invitations must not outlive their sender's authority.
+ */
+async function inviterMayStillGrant(tx: Tx, inviterUserId: string | null, roleIds: string[]): Promise<boolean> {
+  if (!inviterUserId) return false;
+  const membership = await findActiveMembershipForUser(tx, inviterUserId);
+  if (!membership) return false;
+  const ownerRoleId = await findOwnerRoleId(tx);
+  const heldRoleIds = await listMembershipRoleIds(tx, membership.id);
+  if (ownerRoleId && heldRoleIds.includes(ownerRoleId)) return true;
+  const mine = new Map<string, Scope>();
+  for (const g of await listGrantsForRoles(tx, heldRoleIds)) {
+    const cur = mine.get(g.code);
+    mine.set(g.code, cur ? widestScope(cur, g.scope) : g.scope);
+  }
+  if (!mine.has("core.user.invite")) return false;
+  if (ownerRoleId && roleIds.includes(ownerRoleId) && !mine.has("core.role.manage")) return false;
+  for (const g of await listGrantsForRoles(tx, roleIds)) {
+    const m = mine.get(g.code);
+    if (!m || widestScope(m, g.scope) !== m) return false;
+  }
+  return true;
+}
+
 /** Splits `<tenantId>.<secret>`; null for anything malformed. */
 function parseToken(token: unknown): { tenantId: string; secret: string } | null {
   if (typeof token !== "string" || token.length > 300) return null;
@@ -134,7 +164,8 @@ function parseToken(token: unknown): { tenantId: string; secret: string } | null
 
 /**
  * Accepts an invitation. Every failure (malformed, unknown, expired, used, revoked, wrong tenant
- * prefix, tenant not active, user disabled, already a member, invitation roles missing) returns the
+ * prefix, tenant not active, user disabled, already a member, invitation roles missing, inviter no longer active or no longer
+ * holding the invited roles' grants) returns the
  * identical `{ ok: false }`.
  *
  * The tenant id prefix is the ONE client-supplied tenant id in the system: it only opens the RLS
@@ -167,6 +198,8 @@ export async function acceptInvitation(
       const wantedRoles = [...new Set(inv.roleIds)];
       const roleIds = (await findRolesByIds(tx, wantedRoles)).map((r) => r.id);
       if (roleIds.length === 0 || roleIds.length !== wantedRoles.length) return { ok: false };
+
+      if (!(await inviterMayStillGrant(tx, inv.invitedBy, roleIds))) return { ok: false };
 
       const user = await findUserByEmail(tx, inv.email);
       let reactivate: string | null = null;

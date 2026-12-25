@@ -20,20 +20,23 @@ export type DashboardSummary = {
   enabledModules: { code: string; name: string }[];
   plan: { code: string; name: string } | null;
   subscription: { status: string; trialEndsAt: Date | null; periodEnd: Date | null } | null;
-  /** null when the caller lacks `core.audit.read` (audit is not leaked to dashboard-only users). */
+  /** null when the caller lacks `core.audit.read` at scope all/own (audit is not leaked to dashboard-only users). */
   recentAudit: { action: string; actorName: string | null; at: Date }[] | null;
 };
 
 /**
  * Real data for the dashboard. Needs `core.dashboard.read`. Recent audit (last 10; action, actor
- * name, timestamp only) is included only for callers who also hold `core.audit.read`.
+ * name, timestamp only) is included for callers who also hold `core.audit.read`: scope all = tenant-wide, own = only the caller's own actions, other scopes = omitted.
  */
 export async function getDashboardSummary(
   ctx: RequestContext,
   db: Db = getAppDb(),
 ): Promise<DashboardSummary> {
   assertPermission(ctx, "core.dashboard.read");
-  const withAudit = ctx.permissions.has("core.audit.read");
+  // Honour the scope of core.audit.read: all = tenant-wide, own = the caller's actions only, any
+  // other scope (department/branch have no meaning in Phase 1) = no panel.
+  const auditScope = ctx.permissions.get("core.audit.read");
+  const withAudit = auditScope === "all" || auditScope === "own";
   return withTenant(
     ctx.tenantId,
     async (tx) => {
@@ -41,7 +44,7 @@ export async function getDashboardSummary(
       const memberCount = await countActiveMembers(tx);
       const names = await listModuleNames(tx);
       const sub = await findLatestSubscription(tx);
-      const audit = withAudit ? await listRecentAudit(tx, RECENT_AUDIT_LIMIT) : null;
+      const audit = withAudit ? await listRecentAudit(tx, RECENT_AUDIT_LIMIT, auditScope === "own" ? ctx.userId : undefined) : null;
       return {
         memberCount,
         enabledModules: names.filter((m) => ctx.enabledModules.has(m.code)),

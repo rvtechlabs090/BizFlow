@@ -12,7 +12,7 @@ import { hashPassword, verifyPassword } from "@/modules/core/auth/password";
 import { seedCatalogs } from "@/modules/core/tenancy/seed";
 import { createRole } from "@/modules/core/users/service/roles";
 import { acceptInvitation, inviteUser } from "@/modules/core/users/service/invitations";
-import { listMembers } from "@/modules/core/users/service/members";
+import { disableMember, listMembers } from "@/modules/core/users/service/members";
 import { addMember, auditRows, ctxFor, mkUser, provision, roleIdByKey } from "./helpers/membersFixture";
 import { asTenant, createTestDatabase, rejection, type TestDatabase } from "./helpers/db";
 
@@ -291,6 +291,84 @@ describe("invitations", () => {
     expect(await rejection(inviteUser(narrow, createMemoryMailer(), { email: "no@x.test", roleIds: [scoped.id] }, t.appDb))).toBeInstanceOf(ForbiddenError);
     // The Owner can grant anything.
     await inviteUser(p.ownerCtx, createMemoryMailer(), { email: "fine@x.test", roleIds: [await mk("business_admin")] }, t.appDb);
+  });
+
+  describe("invitations do not outlive their sender", () => {
+    const rowFor = (tenantId: string, id: string) =>
+      asTenant(t.migratorDb, tenantId, async (tx) => (await tx.select().from(invitations).where(eq(invitations.id, id)))[0]!);
+    async function memberInviter(p: Awaited<ReturnType<typeof provision>>) {
+      const m = await addMember(t, p.tenantId, ["business_admin"]);
+      const ctx = ctxFor({ tenantId: p.tenantId, userId: m.userId, membershipId: m.membershipId });
+      return { ...m, ctx };
+    }
+    async function inviteAs(p: Awaited<ReturnType<typeof provision>>, ctx: typeof p.ownerCtx, roleKey: string) {
+      const mailer = createMemoryMailer();
+      const roleIds = [await roleIdByKey(t, p.tenantId, roleKey)];
+      const r = await inviteUser(ctx, mailer, { email: email(), roleIds }, t.appDb);
+      await flushPendingMail();
+      return { ...r, token: tokenOf(mailer.outbox[mailer.outbox.length - 1]!.text) };
+    }
+
+    it("inviter still valid: accept works", async () => {
+      const p = await provision(t);
+      const m = await memberInviter(p);
+      const inv = await inviteAs(p, m.ctx, "business_admin");
+      expect(await acceptInvitation(t.appDb, { token: inv.token, name: "New Person", password: STRONG })).toEqual({ ok: true });
+    });
+
+    it("inviter disabled: accept fails identically and the token is not consumed", async () => {
+      const p = await provision(t);
+      const m = await memberInviter(p);
+      const inv = await inviteAs(p, m.ctx, "employee");
+      // Bypass disableMember (which expires the row) to prove the accept-time check on its own.
+      await asTenant(t.migratorDb, p.tenantId, (tx) =>
+        tx.update(memberships).set({ status: "disabled" }).where(eq(memberships.id, m.membershipId)),
+      );
+      const r = await acceptInvitation(t.appDb, { token: inv.token, name: "New Person", password: STRONG });
+      expect(r).toEqual({ ok: false });
+      expect((await rowFor(p.tenantId, inv.invitationId)).acceptedAt).toBeNull();
+    });
+
+    it("inviter's user account disabled: accept fails", async () => {
+      const p = await provision(t);
+      const m = await memberInviter(p);
+      const inv = await inviteAs(p, m.ctx, "employee");
+      await t.migratorDb.update(users).set({ status: "disabled" }).where(eq(users.id, m.userId));
+      expect(await acceptInvitation(t.appDb, { token: inv.token, name: "New Person", password: STRONG })).toEqual({ ok: false });
+      expect((await rowFor(p.tenantId, inv.invitationId)).acceptedAt).toBeNull();
+    });
+
+    it("inviter demoted below the invited role's grants: accept fails", async () => {
+      const p = await provision(t);
+      const m = await memberInviter(p);
+      const inv = await inviteAs(p, m.ctx, "business_admin");
+      const low = await createRole(
+        p.ownerCtx,
+        { name: "Invite only", permissions: [{ code: "core.user.invite", scope: "all" }, { code: "core.dashboard.read", scope: "all" }] },
+        t.appDb,
+      );
+      await asTenant(t.migratorDb, p.tenantId, async (tx) => {
+        await tx.delete(membershipRoles).where(eq(membershipRoles.membershipId, m.membershipId));
+        await tx.insert(membershipRoles).values({ tenantId: p.tenantId, membershipId: m.membershipId, roleId: low.id });
+      });
+      expect(await acceptInvitation(t.appDb, { token: inv.token, name: "New Person", password: STRONG })).toEqual({ ok: false });
+      expect((await rowFor(p.tenantId, inv.invitationId)).acceptedAt).toBeNull();
+    });
+
+    it("disableMember expires the member's pending invitations in the same transaction and audits the count", async () => {
+      const p = await provision(t);
+      const m = await memberInviter(p);
+      const a = await inviteAs(p, m.ctx, "employee");
+      const b = await inviteAs(p, m.ctx, "employee");
+      const others = await inviteAs(p, p.ownerCtx, "employee");
+      await disableMember(p.ownerCtx, m.membershipId, t.appDb);
+      for (const i of [a, b]) expect((await rowFor(p.tenantId, i.invitationId)).expiresAt.getTime()).toBeLessThanOrEqual(Date.now());
+      expect((await rowFor(p.tenantId, others.invitationId)).expiresAt.getTime()).toBeGreaterThan(Date.now());
+      expect(await acceptInvitation(t.appDb, { token: a.token, name: "N", password: STRONG })).toEqual({ ok: false });
+      const audit = await auditRows(t, p.tenantId, "invitation.revoked_on_offboarding");
+      expect(audit).toHaveLength(1);
+      expect(audit[0]!.after).toEqual({ count: 2 });
+    });
   });
 
   it("existing UNVERIFIED account is taken over, not attached (pre-registration hijack)", async () => {
