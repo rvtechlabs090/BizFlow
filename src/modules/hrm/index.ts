@@ -31,3 +31,8 @@ export {
 } from "./service/employees";
 export { nextEmployeeNumber } from "./repo/employeeRepo";
 // --- end Employees ---
+
+// --- CSV import (Phase 2A Task 11) ---
+export { previewEmployeeImport, commitEmployeeImport, getEmployeeImportTemplate, type ImportPreview } from "./service/import";
+export { IMPORT_MAX_BYTES, IMPORT_MAX_ROWS } from "./validation/importSchema";
+// --- end CSV import ---
