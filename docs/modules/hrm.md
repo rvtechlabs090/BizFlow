@@ -1,6 +1,9 @@
 # Module: hrm (Phase 2A: Organisation and People)
 
 Status: **Implemented (Phase 2A)** · Code: `src/modules/hrm` (on top of `core`). Leave, holidays, approvals, the event consumer, HR reports and the PDPA inventory are Phase 2B and not built.
+
+PDPA personal-data inventory (draft for legal review, guarded by `src/lib/pdpaInventory.test.ts`): [docs/compliance/pdpa-data-inventory.md](../compliance/pdpa-data-inventory.md)
+
 Everything below was derived from the code and the Phase 2A plan; when code and this page disagree, the code wins and this page is a bug.
 
 ## 1. Purpose and boundaries
