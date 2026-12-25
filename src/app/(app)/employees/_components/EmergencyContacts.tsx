@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { ConfirmDialog } from "@/components/feedback/ConfirmDialog";
 import { ActionForm, FormField } from "@/components/forms/ActionForm";
 import { Button } from "@/components/ui/button";
@@ -17,6 +18,7 @@ export function EmergencyContacts({
   contacts: ContactRow[];
   canEdit: boolean;
 }) {
+  const [formKey, setFormKey] = useState(0);
   return (
     <div className="grid gap-4">
       {contacts.length === 0 ? (
@@ -69,6 +71,8 @@ export function EmergencyContacts({
         <details className="rounded-xl border p-4">
           <summary className="cursor-pointer text-sm font-medium">Add emergency contact</summary>
           <ActionForm
+            key={formKey}
+            onSuccess={() => setFormKey((k) => k + 1)}
             action={addEmergencyContactAction}
             submitLabel="Add contact"
             pendingLabel="Adding..."

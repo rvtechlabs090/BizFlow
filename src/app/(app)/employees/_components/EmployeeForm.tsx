@@ -13,6 +13,13 @@ export type EmployeeFormOptions = {
   canSensitive: boolean;
 };
 
+/** Current values (with display labels) that must stay selectable even when absent from the pickers. */
+export type CurrentLabels = {
+  departmentName: string | null;
+  designationTitle: string | null;
+  managerName: string | null;
+};
+
 export type EmployeeFormValues = {
   id: string;
   employeeNo: string;
@@ -41,14 +48,36 @@ export type EmployeeFormValues = {
 const none = (label: string) => ({ value: "", label });
 const opts = (xs: readonly string[]) => xs.map((x) => ({ value: x, label: humanize(x) }));
 
-export function EmployeeForm({ options, employee }: { options: EmployeeFormOptions; employee?: EmployeeFormValues }) {
+function withCurrent(list: { value: string; label: string }[], id: string | null | undefined, label: string) {
+  return id && !list.some((o) => o.value === id) ? [...list, { value: id, label }] : list;
+}
+
+export function EmployeeForm({
+  options,
+  employee,
+  current,
+}: {
+  options: EmployeeFormOptions;
+  employee?: EmployeeFormValues;
+  current?: CurrentLabels;
+}) {
   const editing = !!employee;
   return (
     <ActionForm
       action={editing ? updateEmployeeAction : createEmployeeAction}
       submitLabel={editing ? "Save changes" : "Create employee"}
       pendingLabel="Saving..."
-      hidden={editing ? { employeeId: employee.id } : undefined}
+      hidden={
+        editing
+          ? {
+              employeeId: employee.id,
+              original_departmentId: employee.departmentId ?? "",
+              original_designationId: employee.designationId ?? "",
+              original_branchId: employee.branchId ?? "",
+              original_managerEmployeeId: employee.managerEmployeeId ?? "",
+            }
+          : undefined
+      }
       className="max-w-2xl"
     >
       <fieldset className="grid gap-4">
@@ -84,25 +113,25 @@ export function EmployeeForm({ options, employee }: { options: EmployeeFormOptio
             name="departmentId"
             label="Department"
             defaultValue={employee?.departmentId ?? ""}
-            options={[none("None"), ...options.departments.map((d) => ({ value: d.id, label: d.name }))]}
+            options={[none("None"), ...withCurrent(options.departments.map((d) => ({ value: d.id, label: d.name })), employee?.departmentId, current?.departmentName ?? "Current department (unchanged)")]}
           />
           <SelectField
             name="designationId"
             label="Designation"
             defaultValue={employee?.designationId ?? ""}
-            options={[none("None"), ...options.designations.map((d) => ({ value: d.id, label: d.title }))]}
+            options={[none("None"), ...withCurrent(options.designations.map((d) => ({ value: d.id, label: d.title })), employee?.designationId, current?.designationTitle ?? "Current designation (unchanged)")]}
           />
           <SelectField
             name="branchId"
             label="Branch"
             defaultValue={employee?.branchId ?? ""}
-            options={[none("None"), ...options.branches.map((b) => ({ value: b.id, label: b.name }))]}
+            options={[none("None"), ...withCurrent(options.branches.map((b) => ({ value: b.id, label: b.name })), employee?.branchId, "Current branch (unchanged)")]}
           />
           <SelectField
             name="managerEmployeeId"
             label="Manager"
             defaultValue={employee?.managerEmployeeId ?? ""}
-            options={[none("None"), ...options.managers.filter((m) => m.id !== employee?.id).map((m) => ({ value: m.id, label: m.label }))]}
+            options={[none("None"), ...withCurrent(options.managers.filter((m) => m.id !== employee?.id).map((m) => ({ value: m.id, label: m.label })), employee?.managerEmployeeId, current?.managerName ?? "Current manager (unchanged)")]}
           />
           <SelectField
             name="employmentType"

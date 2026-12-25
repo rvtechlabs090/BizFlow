@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatIsoDate, maskAccount, parseEmployeeQuery } from "./helpers";
+import { buildUpdateInput, describeHistoryValue, formatIsoDate, humanize, isUuid, maskAccount, parseEmployeeQuery } from "./helpers";
 
 describe("maskAccount", () => {
   it("keeps only the last four characters", () => {
@@ -56,5 +56,57 @@ describe("formatIsoDate", () => {
   it("shows a dash for missing or malformed values", () => {
     expect(formatIsoDate(null)).toBe("Not set");
     expect(formatIsoDate("nope")).toBe("Not set");
+  });
+});
+
+describe("buildUpdateInput", () => {
+  const KEYS = ["firstName", "departmentId", "designationId", "branchId", "managerEmployeeId", "nic", "email"];
+  const orig = { departmentId: "d1", designationId: "g1", branchId: "", managerEmployeeId: "m1" };
+  const base = { firstName: "Ann", departmentId: "d1", designationId: "g1", branchId: "", managerEmployeeId: "m1", nic: "", email: "" };
+  it("sends no org keys for an untouched form", () => {
+    const r = buildUpdateInput(base, orig, true, KEYS);
+    for (const k of ["departmentId", "designationId", "branchId", "managerEmployeeId"]) expect(k in r).toBe(false);
+    expect(r.firstName).toBe("Ann");
+    expect(r.email).toBeNull();
+  });
+  it("sends null for a deliberate None and the value for a change", () => {
+    const r = buildUpdateInput({ ...base, departmentId: "", designationId: "g2" }, orig, true, KEYS);
+    expect(r.departmentId).toBeNull();
+    expect(r.designationId).toBe("g2");
+    expect("managerEmployeeId" in r).toBe(false);
+  });
+  it("omits sensitive keys for non-holders", () => {
+    expect("nic" in buildUpdateInput(base, orig, false, KEYS)).toBe(false);
+    expect("nic" in buildUpdateInput(base, orig, true, KEYS)).toBe(true);
+  });
+});
+
+describe("isUuid", () => {
+  it("accepts uuids and rejects everything else", () => {
+    expect(isUuid("0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b")).toBe(true);
+    expect(isUuid("abc")).toBe(false);
+    expect(isUuid("")).toBe(false);
+    expect(isUuid(undefined)).toBe(false);
+  });
+});
+
+describe("describeHistoryValue and humanize", () => {
+  it("never shows ids", () => {
+    const out = describeHistoryValue({ departmentId: "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b", managerEmployeeId: null });
+    expect(out).not.toMatch(/0190/);
+    expect(out).toBe("Department set, Manager none");
+    expect(describeHistoryValue({ employmentType: "contract" })).toBe("Contract");
+    expect(describeHistoryValue(null)).toBe("None");
+  });
+  it("humanizes", () => {
+    expect(humanize("on_notice")).toBe("On notice");
+  });
+});
+
+describe("parseEmployeeQuery extra", () => {
+  it("handles floats, array pages and trims before limiting", () => {
+    expect(parseEmployeeQuery({ page: "2.5" }).page).toBe(2);
+    expect(parseEmployeeQuery({ page: ["3", "4"] }).page).toBe(3);
+    expect(parseEmployeeQuery({ q: "   " + "y".repeat(150) }).search).toBe("y".repeat(100));
   });
 });

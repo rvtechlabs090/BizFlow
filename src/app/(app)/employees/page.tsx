@@ -47,6 +47,7 @@ export default async function EmployeesPage({
       },
     }));
 
+    const filtered = !!(q.departmentId || q.designationId || q.branchId || q.status);
     const addButton = canCreate ? (
       <Link href="/employees/new" className={buttonVariants()}>
         <PlusIcon aria-hidden="true" data-icon="inline-start" />
@@ -86,9 +87,19 @@ export default async function EmployeesPage({
           page={q.page}
           pageSize={q.pageSize}
           query={q.search ?? ""}
-          emptyTitle="No employees yet"
-          emptyDescription="Add your first employee to start building your people records."
-          emptyAction={addButton}
+          emptyTitle={filtered ? "No employees match your filters" : "No employees yet"}
+          emptyDescription={
+            filtered ? "Try different filters." : "Add your first employee to start building your people records."
+          }
+          emptyAction={
+            filtered ? (
+              <Link href="/employees" className={buttonVariants({ variant: "outline" })}>
+                Clear filters
+              </Link>
+            ) : (
+              addButton
+            )
+          }
         />
       </section>
     );

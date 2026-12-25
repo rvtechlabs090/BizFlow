@@ -12,7 +12,7 @@ import { orForbidden } from "../../../_lib/forbidden";
 import { getCtxOrRedirect } from "../../../_lib/getCtxOrRedirect";
 import { EmergencyContacts } from "../_components/EmergencyContacts";
 import { HistoryList } from "../_components/HistoryList";
-import { formatIsoDate, humanize, maskAccount } from "../_components/helpers";
+import { formatIsoDate, humanize, isUuid, maskAccount } from "../_components/helpers";
 
 export const metadata: Metadata = { title: "Employee" };
 
@@ -74,6 +74,7 @@ function Overview({ e }: { e: EmployeeDetail }) {
 
 export default async function EmployeePage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  if (!isUuid(id)) notFound();
   const ctx = await getCtxOrRedirect();
   let page: Awaited<ReturnType<typeof orForbidden>>;
   try {

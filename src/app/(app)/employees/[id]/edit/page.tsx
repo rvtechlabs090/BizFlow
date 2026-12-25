@@ -6,12 +6,14 @@ import { getEmployee } from "@/modules/hrm";
 import { orForbidden } from "../../../../_lib/forbidden";
 import { getCtxOrRedirect } from "../../../../_lib/getCtxOrRedirect";
 import { EmployeeForm } from "../../_components/EmployeeForm";
+import { isUuid } from "../../_components/helpers";
 import { loadManagerOptions, loadPickers } from "../../_components/lookups";
 
 export const metadata: Metadata = { title: "Edit employee" };
 
 export default async function EditEmployeePage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  if (!isUuid(id)) notFound();
   const ctx = await getCtxOrRedirect();
   let page: Awaited<ReturnType<typeof orForbidden>>;
   try {
@@ -37,6 +39,7 @@ export default async function EditEmployeePage({ params }: { params: Promise<{ i
           </h1>
           <EmployeeForm
             options={{ ...pickers, managers, canSensitive }}
+            current={{ departmentName: e.departmentName, designationTitle: e.designationTitle, managerName: e.managerName }}
             employee={{
               id: e.id,
               employeeNo: e.employeeNo,

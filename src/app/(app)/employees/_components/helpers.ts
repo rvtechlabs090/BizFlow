@@ -8,7 +8,7 @@ export const MARITAL_STATUSES = ["single", "married", "divorced", "widowed"] as 
 
 const MAX_PAGE = 10000;
 const PAGE_SIZE = 25;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** `****1234`; values of four characters or fewer are fully masked. */
 export function maskAccount(value: string | null | undefined): string {
@@ -62,4 +62,45 @@ export function parseEmployeeQuery(sp: Record<string, string | string[] | undefi
   const s = first(sp.status);
   if (s && (EMPLOYEE_STATUSES as readonly string[]).includes(s)) out.status = s as EmployeeListQuery["status"];
   return out;
+}
+
+export function isUuid(v: unknown): v is string {
+  return typeof v === "string" && UUID.test(v);
+}
+
+export const SENSITIVE_KEYS = ["nic", "dob", "bankName", "bankBranch", "bankAccountNo"] as const;
+export const ORG_KEYS = ["departmentId", "designationId", "branchId", "managerEmployeeId"] as const;
+const REQUIRED = new Set(["firstName", "lastName", "employmentType", "joinedOn"]);
+
+/** Builds the service patch from submitted values; org keys are sent only when changed from `original`. */
+export function buildUpdateInput(
+  values: Record<string, string>,
+  original: Record<string, string>,
+  canSensitive: boolean,
+  keys: readonly string[],
+): Record<string, string | null> {
+  const input: Record<string, string | null> = {};
+  for (const k of keys) {
+    if (!canSensitive && (SENSITIVE_KEYS as readonly string[]).includes(k)) continue;
+    const v = values[k] ?? "";
+    if ((ORG_KEYS as readonly string[]).includes(k) && v === (original[k] ?? "")) continue;
+    input[k] = v === "" && !REQUIRED.has(k) ? null : v;
+  }
+  return input;
+}
+
+/** Neutral text for a history from/to value (ids are never shown). */
+export function describeHistoryValue(v: unknown): string {
+  if (v === null || v === undefined || typeof v !== "object") return "None";
+  const o = v as Record<string, unknown>;
+  const parts: string[] = [];
+  if (typeof o.employmentType === "string") parts.push(humanize(o.employmentType));
+  const labels: [string, string][] = [
+    ["departmentId", "Department"],
+    ["designationId", "Designation"],
+    ["branchId", "Branch"],
+    ["managerEmployeeId", "Manager"],
+  ];
+  for (const [k, l] of labels) if (k in o) parts.push(o[k] ? `${l} set` : `${l} none`);
+  return parts.join(", ") || "None";
 }

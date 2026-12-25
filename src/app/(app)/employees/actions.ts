@@ -12,8 +12,10 @@ import { runAction, type ActionResult, type FormState } from "../../_lib/actionR
 import { friendlyFailure } from "../../_lib/errorMessages";
 import { formString } from "../../_lib/form";
 import { getCtxOrRedirect } from "../../_lib/getCtxOrRedirect";
+import { ORG_KEYS, SENSITIVE_KEYS, buildUpdateInput, isUuid } from "./_components/helpers";
 
-const SENSITIVE_KEYS = ["nic", "dob", "bankName", "bankBranch", "bankAccountNo"] as const;
+const notFoundFailure = (): ActionResult => ({ ok: false, message: "Employee not found.", code: "NOT_FOUND" });
+
 const TEXT_KEYS = [
   "firstName",
   "lastName",
@@ -32,15 +34,13 @@ const TEXT_KEYS = [
   ...SENSITIVE_KEYS,
 ] as const;
 const MAX_LEN: Record<string, number> = { address: 500, email: 254, bankName: 120, bankBranch: 120, bankAccountNo: 40 };
-/** Keys that must stay a value (cannot be cleared to null). */
-const REQUIRED = new Set(["firstName", "lastName", "employmentType", "joinedOn"]);
 
 function readEmployeeForm(fd: FormData) {
   const values: Record<string, string> = {};
   for (const k of TEXT_KEYS) values[k] = formString(fd, k, MAX_LEN[k] ?? 100).trim();
   const employeeNo = formString(fd, "employeeNo", 30).trim();
   const effectiveOn = formString(fd, "effectiveOn", 10).trim();
-  return { values: { ...values, employeeNo, effectiveOn }, employeeNo, effectiveOn };
+  return { values, employeeNo, effectiveOn };
 }
 
 /** Create: empty optional fields are omitted. */
@@ -51,17 +51,6 @@ function createInput(values: Record<string, string>, employeeNo: string, canSens
     if (values[k] !== "") input[k] = values[k]!;
   }
   if (employeeNo) input.employeeNo = employeeNo;
-  return input;
-}
-
-/** Update: empty optional fields clear the column. Sensitive keys are sent only to holders. */
-function updateInputFrom(values: Record<string, string>, canSensitive: boolean) {
-  const input: Record<string, string | null> = {};
-  for (const k of TEXT_KEYS) {
-    if (!canSensitive && (SENSITIVE_KEYS as readonly string[]).includes(k)) continue;
-    const v = values[k]!;
-    input[k] = v === "" && !REQUIRED.has(k) ? null : v;
-  }
   return input;
 }
 
@@ -85,13 +74,18 @@ export async function createEmployeeAction(_prev: FormState, fd: FormData): Prom
 export async function updateEmployeeAction(_prev: FormState, fd: FormData): Promise<FormState> {
   const ctx = await getCtxOrRedirect();
   const employeeId = formString(fd, "employeeId", 64);
+  if (!isUuid(employeeId)) return notFoundFailure();
   const { values, effectiveOn } = readEmployeeForm(fd);
+  const original: Record<string, string> = {};
+  for (const k of ORG_KEYS) {
+    original[k] = formString(fd, `original_${k}`, 64);
+  }
   const r = await runAction(
     async () => {
       await updateEmployee(
         ctx,
         employeeId,
-        updateInputFrom(values, ctx.permissions.has("hrm.employee.sensitive.read")),
+        buildUpdateInput(values, original, ctx.permissions.has("hrm.employee.sensitive.read"), TEXT_KEYS),
         effectiveOn ? { effectiveOn } : {},
       );
     },
@@ -108,6 +102,7 @@ export async function updateEmployeeAction(_prev: FormState, fd: FormData): Prom
 export async function addEmergencyContactAction(_prev: FormState, fd: FormData): Promise<FormState> {
   const ctx = await getCtxOrRedirect();
   const employeeId = formString(fd, "employeeId", 64);
+  if (!isUuid(employeeId)) return notFoundFailure();
   const values = {
     name: formString(fd, "name", 200).trim(),
     relationship: formString(fd, "relationship", 100).trim(),
@@ -127,6 +122,7 @@ export async function addEmergencyContactAction(_prev: FormState, fd: FormData):
 export async function removeEmergencyContactAction(employeeId: string, contactId: string): Promise<ActionResult> {
   const ctx = await getCtxOrRedirect();
   const eid = String(employeeId).slice(0, 64);
+  if (!isUuid(eid) || !isUuid(contactId)) return notFoundFailure();
   const r = await runAction<undefined>(async () => {
     await removeEmergencyContact(ctx, eid, String(contactId).slice(0, 64));
   });
